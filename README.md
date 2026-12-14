@@ -2,7 +2,7 @@
 
 为索尼 X9500G 开发的轻量 Android TV 桌面。首页把哔哩哔哩、酷喵、腾讯视频和可选的小米盒子记录合并为一行，按最近观看时间排序。向上进入沉浸播放，向下打开常用应用，在第一张卡片按左键预览 EasyTV 直播。
 
-![Sony X9500G 首页，格陵兰傍晚背景下显示带小米标识的三张 TMDB 封面和酷喵续播卡片](docs/screenshots/home.jpg)
+![Sony X9500G 首页上的哔哩哔哩、酷喵和腾讯视频续播进度](docs/screenshots/local.jpg)
 
 ## 小米盒子 5 跨设备续播
 
@@ -15,13 +15,21 @@
 
 ## 真机截图
 
-| Sony 本机三平台续播 | 小米盒子本地山景卡片 |
+### 小米 Logo 与 TMDB 横版海报
+
+前三张卡片依次是《后会友期》《古乐风华录》和《云初令》。左上角的橙色小米 Logo 表示节目在盒子上续播。第四张《嫁金钗》来自电视上的酷喵。
+
+[![小米 Logo 与 TMDB 横版海报，Sony X9500G 继续观看时间线](docs/screenshots/xiaomi-tmdb.png)](docs/screenshots/xiaomi-tmdb.png)
+
+### 其他界面
+
+| 沉浸播放 | 电视直播与节目单 |
 | --- | --- |
-| ![哔哩哔哩、酷喵和腾讯视频的进度](docs/screenshots/local.jpg) | ![未使用 TMDB 时的小米盒子卡片](docs/screenshots/fallback.jpg) |
-| **沉浸播放** | **电视直播与节目单** |
 | ![旧金山渡轮大厦，左上显示地点，右上显示时间](docs/screenshots/immersive.jpg) | ![直播预览和右侧节目单](docs/screenshots/live.jpg) |
 | **背景视频来源** | **小米盒子上的轻桌面伴侣** |
 | ![半透明的背景视频来源面板](docs/screenshots/sources.jpg) | ![伴侣已绑定并在局域网监听，左侧显示最近节目，右侧显示服务记录](docs/screenshots/companion.jpg) |
+
+[查看未配置 TMDB 时的山景示例](docs/screenshots/fallback.jpg)（早期版本使用文字标识）。
 
 ## 遥控器操作
 

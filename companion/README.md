@@ -40,6 +40,8 @@ python3 tools/pair-box.py --tv TV_SERIAL --box BOX_SERIAL --tv-ip TV_IP --box-ip
 
 ## TMDB 横版封面
 
+![Sony 首页上的小米 Logo 与 TMDB 横版海报](../docs/screenshots/xiaomi-tmdb.png)
+
 按需在 Sony 端配置，无需把 Token 传给盒子。将 TMDB 的 API Read Access Token 保存至本机私有文件 `~/.config/easyhome/tmdb-token.txt`，仅授予本人读写权限。不要将密钥或配置文件提交至仓库。
 
 ```sh
