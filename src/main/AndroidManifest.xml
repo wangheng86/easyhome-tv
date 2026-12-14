@@ -11,6 +11,7 @@
         <package android:name="com.aiyakuaile.tvlive"/>
     </queries>
     <application android:label="轻桌面" android:allowBackup="false" android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:banner="@drawable/banner" android:icon="@drawable/banner"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
         <activity android:name=".Home" android:process=":ui" android:exported="true" android:launchMode="singleTask"

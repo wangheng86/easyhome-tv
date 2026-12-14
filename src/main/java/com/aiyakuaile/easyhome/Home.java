@@ -2,12 +2,14 @@ package com.aiyakuaile.easyhome;
 
 import static com.aiyakuaile.easyhome.History.*;
 
+import com.aiyakuaile.easyhome.Scenery.Source;
 import android.app.*;
 import android.content.*;
 import android.content.pm.*;
 import android.database.*;
 import android.graphics.*;
 import android.graphics.drawable.Drawable;
+import android.view.animation.PathInterpolator;
 import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
@@ -23,10 +25,8 @@ import java.util.concurrent.*;
 import org.json.*;
 
 public final class Home extends Activity {
-    static final int SKY = -1, SHELF = 0, APPS_PAGE = 1, LIVE = 2, GRID = 3;
+    static final int SKY = -1, SHELF = 0, APPS_PAGE = 1, LIVE = 2, GRID = 3, SOURCES = 4;
     static final Uri LAST = Uri.parse("content://com.aiyakuaile.tvlive.preview/last");
-    static final String[] FILMS = {"95.mp4", "73.mp4", "72.mp4"};
-    static final String[] LOCATIONS = {"智利 · 百内国家公园", "香港 · 维多利亚港", "夏威夷 · 科哈拉海岸"};
     final Handler handler = new Handler(Looper.getMainLooper());
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     final List<String> packages = new ArrayList<>(), labels = new ArrayList<>();
@@ -34,6 +34,10 @@ public final class Home extends Activity {
     List<Item> items = new ArrayList<>();
     FrameLayout root;
     SurfaceView screen;
+    View skyShade;
+    static final PathInterpolator REVEAL = new PathInterpolator(.42f, 0f, .58f, 1f);
+    static final PathInterpolator NAV = new PathInterpolator(.22f, .61f, .36f, 1f);
+    boolean fadingOut;
     Board board;
     ExoPlayer player;
     DefaultHttpDataSource.Factory http;
@@ -46,7 +50,18 @@ public final class Home extends Activity {
     String problem = "";
     boolean visible, pressed, removed, ready;
     int mode, focus, first, app, scene, guideTop, grid, stamp;
-    final List<Integer> filmOrder = new ArrayList<>();
+    final EnumSet<Source> sources = EnumSet.noneOf(Source.class);
+    List<Scenery> filmOrder = Collections.emptyList();
+    Scenery film;
+    int sourceRow, failures;
+    long filmStarted, resumedAt;
+    boolean changingLivePage;
+    final Runnable stalled = () -> {
+        if (visible && mode != LIVE && film != null && !liveSource) skipFailed();
+    };
+    final Runnable retry = () -> {
+        if (visible && mode != LIVE && film == Scenery.OFFLINE) stepFilm(1);
+    };
     final Runnable tick = new Runnable() {
         public void run() {
             board.invalidate();
@@ -95,10 +110,21 @@ public final class Home extends Activity {
     @Override
     public void onCreate(Bundle b) {
         super.onCreate(b);
+        SharedPreferences prefs = getSharedPreferences("scenery", MODE_PRIVATE);
+        // City clips used to share the aerial switch. Inherit it until explicitly changed.
+        if (!prefs.contains(Source.CITY.name()) && prefs.contains(Source.AIR.name()))
+            prefs.edit().putBoolean(Source.CITY.name(), prefs.getBoolean(Source.AIR.name(), true)).apply();
+        for (Source source : Source.values())
+            if (prefs.getBoolean(source.name(), source.enabled)) sources.add(source);
         root = new FrameLayout(this);
-        root.setBackgroundColor(0xff081320);
+        root.setBackgroundColor(Color.BLACK);
         screen = new SurfaceView(this);
         root.addView(screen);
+        // Animate a black scrim between the video surface and the controls.
+        // SurfaceView alpha is unreliable on older Android TV versions.
+        skyShade = new View(this);
+        skyShade.setBackgroundColor(Color.BLACK);
+        root.addView(skyShade);
         board = new Board(this);
         root.addView(board);
         setContentView(root);
@@ -146,6 +172,7 @@ public final class Home extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        finishLiveChange();
         if (!visible) {
             mode = SHELF;
             focus = first = 0;
@@ -157,11 +184,12 @@ public final class Home extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumedAt = SystemClock.elapsedRealtime();
+        resetShade();
         visible = true;
         if (banners.isEmpty()) {
             catalog.execute(() -> {
                 for (String pkg : APPS) loadBrand(pkg);
-                loadBrand(TV);
             });
         }
         ready = false;
@@ -192,6 +220,8 @@ public final class Home extends Activity {
     @Override
     protected void onPause() {
         visible = false;
+        changingLivePage = false;
+        board.resetMotion();
         stamp++;
         pressed = false;
         handler.removeCallbacks(tick);
@@ -223,7 +253,20 @@ public final class Home extends Activity {
         board.fetch();
         board.invalidate();
     }
+    void cancelFilmTimers() {
+        handler.removeCallbacks(stalled);
+        handler.removeCallbacks(retry);
+    }
+    void resetShade() {
+        fadingOut = false;
+        skyShade.animate().cancel();
+        skyShade.setAlpha(1f);
+    }
+
     void release() {
+        fadingOut = false;
+        skyShade.animate().cancel();
+        cancelFilmTimers();
         if (player != null) {
             player.release();
             player = null;
@@ -253,46 +296,127 @@ public final class Home extends Activity {
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
                 .build());
         player.setVideoSurfaceView(screen);
+        ExoPlayer owner = player;
         player.addListener(new Player.Listener() {
             @Override
             public void onRenderedFirstFrame() {
+                if (owner != player || liveSource != (mode == LIVE) || fadingOut) return;
+                if (ready) return;
+                long now = SystemClock.elapsedRealtime();
                 ready = true;
+                if (!changingLivePage) {
+                    skyShade.animate().cancel();
+                    skyShade.animate().alpha(0f).setDuration(liveSource ? 800 : 1600)
+                        .setInterpolator(REVEAL).start();
+                    if (mode == SKY) board.showSkyInfo();
+                }
+                failures = 0;
                 problem = "";
                 board.invalidate();
-                Log.i(TAG, liveSource ? "preview frame" : "sky frame clip=" + scene);
+                Log.i(TAG, liveSource ? "preview frame" : "sky frame "
+                    + (film == Scenery.OFFLINE ? "offline" : film.source) + " " + film.label
+                    + " loadMs=" + (now - filmStarted) + " sinceResumeMs=" + (now - resumedAt));
             }
             @Override
-            public void onMediaItemTransition(MediaItem item, int reason) {
-                if (!liveSource && player != null) {
-                    scene = filmOrder.get(player.getCurrentMediaItemIndex());
-                    board.invalidate();
-                }
+            public void onPlaybackStateChanged(int state) {
+                if (owner != player || liveSource || mode == LIVE || !visible || fadingOut) return;
+                handler.removeCallbacks(stalled);
+                if (state == Player.STATE_BUFFERING)
+                    handler.postDelayed(stalled, 9000);
+                else if (state == Player.STATE_ENDED)
+                    stepFilm(1);
             }
             @Override
             public void onPlayerError(PlaybackException error) {
-                problem = liveSource ? "预览暂不可用，按确定进入电视直播" : "航拍暂不可用";
-                ready = false;
+                if (owner != player || liveSource != (mode == LIVE) || fadingOut) return;
                 Log.w(TAG, error.getErrorCodeName());
+                if (!liveSource) {
+                    handler.removeCallbacks(stalled);
+                    handler.post(() -> {
+                        if (player == owner && owner.getPlayerError() != null) stalled.run();
+                    });
+                    return;
+                }
+                problem = "预览暂不可用，按确定进入电视直播";
+                ready = false;
                 board.invalidate();
             }
         });
     }
+
     void playFilm() {
-        int previous = filmOrder.isEmpty() ? -1 : scene;
-        filmOrder.clear();
-        for (int i = 0; i < FILMS.length; i++) filmOrder.add(i);
-        Collections.shuffle(filmOrder);
-        if (filmOrder.size() > 1 && filmOrder.get(0) == previous)
-            Collections.swap(filmOrder, 0, ThreadLocalRandom.current().nextInt(1, filmOrder.size()));
-        scene = filmOrder.get(0);
+        filmOrder = Scenery.shuffle(sources, film);
+        failures = scene = 0;
+        startFilm(filmOrder.isEmpty() ? null : filmOrder.get(scene));
+    }
+
+    void stepFilm(int d) {
+        if (filmOrder.isEmpty()) return;
+        scene = Math.floorMod(scene + d, filmOrder.size());
+        startFilm(filmOrder.get(scene));
+    }
+
+    void skipFailed() {
+        if (film == Scenery.OFFLINE) {
+            release();
+            if (mode == SKY) board.resetMotion();
+            problem = "背景暂不可用";
+            board.invalidate();
+            handler.postDelayed(retry, 60000);
+        } else if (++failures < 2) {
+            stepFilm(1);
+        } else {
+            failures = 0;
+            startFilm(Scenery.OFFLINE);
+            handler.postDelayed(retry, 60000);
+        }
+    }
+
+    void startFilm(Scenery next) {
+        cancelFilmTimers();
+        // A fast source must not replace the visible frame during the fade.
+        // Repeated keys update the destination without restarting the transition.
+        if (fadingOut) return;
+        if (ready && !liveSource && next != Scenery.OFFLINE) {
+            fadingOut = true;
+            if (mode == SKY) board.hideSkyInfo();
+            skyShade.animate().cancel();
+            skyShade.animate().alpha(1f).setDuration(1200).setInterpolator(REVEAL)
+                .withEndAction(() -> {
+                    if (!fadingOut || !visible || mode == LIVE) return;
+                    loadFilm(filmOrder.isEmpty() ? null : filmOrder.get(scene));
+                }).start();
+            return;
+        }
+        loadFilm(next);
+    }
+
+    void loadFilm(Scenery next) {
+        resetShade();
+        if (next == null) {
+            release();
+            film = null;
+            problem = "动态背景已关闭，按上键选择视频来源";
+            board.invalidate();
+            return;
+        }
+        filmStarted = SystemClock.elapsedRealtime();
+        film = next;
+        Log.i(TAG, "Sky start " + (film == Scenery.OFFLINE ? "offline" : film.source) + " " + film.label);
         prepare(false, "");
-        List<MediaItem> films = new ArrayList<>();
-        for (int clip : filmOrder) films.add(MediaItem.fromUri("asset:///" + FILMS[clip]));
-        player.setMediaItems(films, 0, 0L);
-        Log.i(TAG, "Sky playlist " + filmOrder + " startMs=0");
-        player.setRepeatMode(Player.REPEAT_MODE_ALL);
+        player.setRepeatMode(next == Scenery.OFFLINE ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
+        player.setMediaItem(MediaItem.fromUri(next.url));
         player.prepare();
         player.play();
+        board.invalidate();
+    }
+
+    void toggleSource() {
+        Source source = Source.values()[sourceRow];
+        if (!sources.remove(source)) sources.add(source);
+        getSharedPreferences("scenery", MODE_PRIVATE).edit()
+            .putBoolean(source.name(), sources.contains(source)).apply();
+        playFilm();
     }
     void sizeScreen(boolean live) {
         int w = root.getWidth(), h = root.getHeight();
@@ -307,6 +431,8 @@ public final class Home extends Activity {
     void requestLive(boolean opening) {
         int ticket = ++stamp;
         if (opening) {
+            resetShade();
+            cancelFilmTimers();
             if (player != null) player.pause();
             ready = false;
             last = new JSONObject();
@@ -344,6 +470,7 @@ public final class Home extends Activity {
                     release();
                     problem = "按确定打开电视直播，播放后即可预览";
                 } else if (player == null || !liveSource || changed) {
+                    resetShade();
                     prepare(true, snapshot.isNull("agent") ? "" : snapshot.optString("agent"));
                     MediaItem.Builder item = new MediaItem.Builder().setUri(src);
                     if (src.contains(".m3u8"))
@@ -370,10 +497,33 @@ public final class Home extends Activity {
         return Math.max(0, Math.min(n, guide.length() - 8));
     }
     void page(int next) {
-        if (next == mode)
+        if (next == mode) return;
+        if (next == LIVE || mode == LIVE) {
+            if (changingLivePage) return;
+            // Hide the old surface before resizing it or changing its media item.
+            changingLivePage = true;
+            cancelFilmTimers();
+            fadingOut = false;
+            skyShade.animate().cancel();
+            skyShade.animate().alpha(1f).setDuration(200).setInterpolator(REVEAL).start();
+            board.animate().cancel();
+            board.animate().alpha(0f).translationX(board.getWidth() * (next == LIVE ? .05f : -.05f))
+                .setDuration(200).setInterpolator(REVEAL).withEndAction(this::finishLiveChange).start();
             return;
+        }
+        enterPage(next);
+    }
+
+    void finishLiveChange() {
+        if (!changingLivePage) return;
+        changingLivePage = false;
+        enterPage(mode == LIVE ? SHELF : LIVE);
+    }
+
+    void enterPage(int next) {
         int from = mode;
         mode = next;
+        board.transition(from, next);
         if ((from == SHELF && next == APPS_PAGE) || (from == APPS_PAGE && next == SHELF))
             board.animateTray();
         if (next == APPS_PAGE && app == 3) scanApps();
@@ -450,6 +600,10 @@ public final class Home extends Activity {
         launch(i);
     }
     void confirm() {
+        if (mode == SOURCES) {
+            toggleSource();
+            return;
+        }
         if (mode == LIVE) {
             stamp++;
             openPackage(TV);
@@ -497,6 +651,8 @@ public final class Home extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int k = e.getKeyCode();
+        // A second key acts on the destination even during the outgoing animation.
+        if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) finishLiveChange();
         if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER
             || k == KeyEvent.KEYCODE_NUMPAD_ENTER) {
             if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
@@ -519,7 +675,7 @@ public final class Home extends Activity {
         }
         if (k == KeyEvent.KEYCODE_BACK && mode != SHELF) {
             if (e.getAction() == KeyEvent.ACTION_UP)
-                page(mode == GRID ? APPS_PAGE : SHELF);
+                page(mode == GRID ? APPS_PAGE : mode == SOURCES ? SKY : SHELF);
             return true;
         }
         if (k < KeyEvent.KEYCODE_DPAD_UP || k > KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -532,14 +688,14 @@ public final class Home extends Activity {
                 up = k == KeyEvent.KEYCODE_DPAD_UP, down = k == KeyEvent.KEYCODE_DPAD_DOWN;
         int d = (right || down) ? 1 : -1;
         switch (mode) {
+            case SOURCES:
+                if (up || down)
+                    sourceRow = Math.max(0, Math.min(Source.values().length - 1, sourceRow + d));
+                break;
             case SKY:
-                if (down)
-                    page(SHELF);
-                if ((left || right) && player != null && !liveSource && !filmOrder.isEmpty()) {
-                    int count = filmOrder.size();
-                    int index = (player.getCurrentMediaItemIndex() + d + count) % count;
-                    player.seekTo(index, 0);
-                }
+                if (down) page(SHELF);
+                else if (up && e.getRepeatCount() == 0) page(SOURCES);
+                else if (left || right) stepFilm(d);
                 break;
             case LIVE:
                 if (right)

@@ -1,0 +1,11 @@
+<network-security-config>
+    <!-- Existing EasyTV live previews and cover URLs may use HTTP. -->
+    <base-config cleartextTrafficPermitted="true"/>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">sylvan.apple.com</domain>
+        <trust-anchors>
+            <certificates src="system"/>
+            <certificates src="@raw/apple_root"/>
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

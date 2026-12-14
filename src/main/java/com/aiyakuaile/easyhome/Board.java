@@ -35,12 +35,16 @@ final class Board extends View {
     final LruCache<String, Bitmap> art = new LruCache<>(12);
     final Set<String> pending = new HashSet<>();
     final ExecutorService images = Executors.newFixedThreadPool(2);
-    static final int WHITE = 0xffffffff, SOFT = 0xffc7d7e3, MINT = 0xff78f2de, MUTED = 0xff8da4b6;
+    static final int WHITE = 0xffffffff, SOFT = 0xffc7d7e3, ACCENT = 0xffdfe7ef, MUTED = 0xff8da4b6;
     static final String[] names = {"哔哩哔哩", "酷喵", "腾讯视频", "全部应用", "设置"};
     static final int[] colors = {0xffa6446b, 0xff026b97, 0xff17776e};
+    private static final int LIVE_GREEN = 0xff4ddbb2;
+    private final Drawable tvMark;
+
     Board(Home activity) {
         super(activity);
         h = activity;
+        tvMark = activity.getDrawable(R.drawable.easytv_mark);
         setWillNotDraw(false);
     }
     void close() {
@@ -174,6 +178,32 @@ final class Board extends View {
             s = s.substring(0, p.breakText(s, true, width - size, null)) + "…";
         c.drawText(s, x, y, p);
     }
+    // Center the full chevron and four-character label on the 1920-wide canvas.
+    private static final float VERTICAL_HINT_X = 960f - (24 + 4 * 26 - 10) / 2f;
+    private final Path chevron = new Path();
+    private final Paint chevronPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    {
+        chevron.moveTo(-10, 5);
+        chevron.lineTo(0, -5);
+        chevron.lineTo(10, 5);
+        chevronPaint.setColor(WHITE);
+        chevronPaint.setStyle(Paint.Style.STROKE);
+        chevronPaint.setStrokeWidth(3.5f);
+        chevronPaint.setStrokeCap(Paint.Cap.ROUND);
+        chevronPaint.setStrokeJoin(Paint.Join.ROUND);
+    }
+
+    void directionHint(Canvas c, String label, float x, float baseline, float degrees) {
+        boolean trailing = degrees == 90;
+        text(c, label, trailing ? x : x + 24, baseline, 26, WHITE, 140, false);
+        float arrowX = trailing ? x + p.measureText(label) + 24 : x;
+        c.save();
+        c.translate(arrowX, baseline - 10);
+        c.rotate(degrees);
+        c.drawPath(chevron, chevronPaint);
+        c.restore();
+    }
+
     void center(Canvas c, String s, float x, float y, int size, int color) {
         paint(color);
         p.setTextSize(size);
@@ -205,23 +235,108 @@ final class Board extends View {
     protected void onDraw(Canvas c) {
         c.save();
         c.scale(getWidth() / 1920f, getHeight() / 1080f);
-        if (h.mode == LIVE)
+        if (h.mode == SOURCES)
+            sources(c);
+        else if (h.mode == LIVE)
             live(c);
         else if (h.mode == GRID)
             grid(c);
-        else if (h.mode != SKY)
+        else if (h.mode != SKY || leavingShelf)
             home(c);
         else if (!h.problem.isEmpty())
             center(c, h.problem, 960, 545, 30, WHITE);
+        else if (h.ready && h.film != null) {
+            skyHeader(c);
+            if (sourceHint) {
+                box(c, 810, 943, 300, 64, 32, 0xa6081320);
+                directionHint(c, "视频来源", VERTICAL_HINT_X, 984, 0);
+            }
+        }
         c.restore();
     }
+
+    void sources(Canvas c) {
+        Scenery.Source[] entries = Scenery.Source.values();
+        int top = (1080 - 232 - entries.length * 96) / 2;
+        c.drawColor(0x55030b15);
+        box(c, 600, top, 720, 232 + entries.length * 96, 36, 0xf5112133);
+        text(c, "背景视频来源", 662, top + 82, 40, WHITE, 550, true);
+        int y = top + 124;
+        for (int i = 0; i < entries.length; i++, y += 96) {
+            boolean on = h.sources.contains(entries[i]);
+            boolean selected = i == h.sourceRow;
+            box(c, 658, y, 604, 76, 16, selected ? 0xff354c64 : 0xff1d3043);
+            if (selected) border(c, 658, y, 604, 76);
+            text(c, entries[i].title, 690, y + 49, 29, WHITE, 400, selected);
+            box(c, 1160, y + 20, 70, 36, 18, on ? ACCENT : 0xff57697b);
+            paint(on ? 0xff113538 : WHITE);
+            c.drawCircle(1178 + (on ? 34 : 0), y + 38, 13, p);
+        }
+        text(c, "确定键切换   ·   全部关闭使用静态背景   ·   返回退出", 660, y + 44, 23, SOFT, 610, false);
+    }
+    boolean leavingShelf, sourceHint;
+    final Runnable hideInfo = this::hideSkyInfo;
+
+    void resetMotion() {
+        removeCallbacks(hideInfo);
+        animate().cancel();
+        leavingShelf = false;
+        setAlpha(1f);
+        setTranslationX(0);
+        setTranslationY(0);
+    }
+
+    void showSkyInfo() {
+        if (leavingShelf || h.mode != SKY || !h.ready || h.fadingOut) return;
+        removeCallbacks(hideInfo);
+        animate().cancel();
+        invalidate();
+        animate().alpha(1f).setDuration(400).setInterpolator(NAV).start();
+        postDelayed(hideInfo, 4400);
+    }
+
+    void hideSkyInfo() {
+        removeCallbacks(hideInfo);
+        sourceHint = false;
+        if (h.mode == SKY && !leavingShelf)
+            animate().alpha(0f).setDuration(600).setInterpolator(REVEAL).start();
+    }
+
+    void transition(int from, int to) {
+        resetMotion();
+        leavingShelf = from == SHELF && to == SKY;
+        sourceHint = to == SKY;
+        if (from == LIVE || to == LIVE) {
+            setAlpha(0f);
+            setTranslationX(getWidth() * (to == LIVE ? -.065f : .065f));
+            animate().alpha(1f).translationX(0).setDuration(300).setInterpolator(NAV).start();
+        } else if (leavingShelf) {
+            animate().alpha(0f).translationY(28f).setDuration(350).setInterpolator(NAV)
+                .withEndAction(() -> {
+                    leavingShelf = false;
+                    setTranslationY(0);
+                    invalidate();
+                    if (h.film == null || !h.problem.isEmpty()) setAlpha(1f);
+                    else showSkyInfo();
+                }).start();
+        } else if (to == SKY && h.film != null && h.problem.isEmpty()) {
+            setAlpha(0f);
+            showSkyInfo();
+        } else if (from == SKY && to == SHELF) {
+            setAlpha(0f);
+            setTranslationY(28f);
+            animate().alpha(1f).translationY(0f).setDuration(390).setInterpolator(NAV).start();
+        }
+    }
+
     // Only animate the overlay. The SurfaceView remains stationary and keeps decoding.
     float scroll, lift;
     android.animation.ValueAnimator slide, rise;
     void animateRail() {
         if (slide != null)
             slide.cancel();
-        slide = android.animation.ValueAnimator.ofFloat(scroll, h.first).setDuration(175);
+        slide = android.animation.ValueAnimator.ofFloat(scroll, h.first).setDuration(240);
+        slide.setInterpolator(NAV);
         slide.addUpdateListener(v -> {
             scroll = (float) v.getAnimatedValue();
             invalidate();
@@ -231,19 +346,24 @@ final class Board extends View {
     void animateTray() {
         if (rise != null)
             rise.cancel();
-        rise = android.animation.ValueAnimator.ofFloat(lift, h.mode == APPS_PAGE ? 1 : 0).setDuration(220);
+        rise = android.animation.ValueAnimator.ofFloat(lift, h.mode == APPS_PAGE ? 1 : 0).setDuration(370);
+        rise.setInterpolator(NAV);
         rise.addUpdateListener(v -> {
             lift = (float) v.getAnimatedValue();
             invalidate();
         });
         rise.start();
     }
+    void skyHeader(Canvas c) {
+        fade(c, 0, 0, 1920, 265, 0x99000000, 0);
+        if (h.ready) text(c, h.film.label, 100, 92, 27, WHITE, 850, true);
+        text(c, clock(), 1710, 94, 36, WHITE, 155, true);
+    }
+
     void home(Canvas c) {
         boolean apps = h.mode == APPS_PAGE;
-        fade(c, 0, 0, 1920, 265, 0x99051120, 0);
-        fade(c, 0, apps ? 235 : 525, 1920, apps ? 845 : 555, 0, 0xf5020b17);
-        if (h.ready) text(c, LOCATIONS[h.scene], 100, 92, 27, WHITE, 850, true);
-        text(c, clock(), 1710, 94, 36, WHITE, 155, true);
+        skyHeader(c);
+        fade(c, 0, apps ? 235 : 525, 1920, apps ? 845 : 555, 0, 0xf5000000);
         if (rise == null || !rise.isRunning())
             lift = apps ? 1 : 0;
         if (slide == null || !slide.isRunning())
@@ -253,7 +373,7 @@ final class Board extends View {
         if (!h.items.isEmpty())
             text(c, (h.focus + 1) + " / " + h.items.size(), 315, y - 32, 22, SOFT, 120, false);
         if (!apps)
-            text(c, "⌃  沉浸播放", 1615, y - 32, 24, WHITE, 200, false);
+            directionHint(c, "沉浸播放", VERTICAL_HINT_X, y - 32, 0);
         if (h.items.isEmpty()) {
             box(c, 154, y, 1612, 218, 20, 0xa61a2b3b);
             center(c, "在哔哩哔哩、酷喵或腾讯视频观看后，可在这里继续播放", 960, y + 119, 29, WHITE);
@@ -272,17 +392,15 @@ final class Board extends View {
             p.setShader(null);
             c.restoreToCount(layer);
         }
-        if (!apps && h.focus == 0) {
-            center(c, "‹", 44, y + 122, 54, WHITE);
-            icon(c, h.banners.get(TV), 64, y + 83, 76, 43, 6);
-        }
+        if (!apps && h.focus == 0)
+            directionHint(c, "直播", 43, y + 118, -90);
         if (lift > 0) {
             c.save();
             c.translate(0, 320 * (1 - lift));
             apps(c);
             c.restore();
         } else
-            center(c, "﹀  常用应用", 960, 1050, 24, WHITE);
+            directionHint(c, "常用应用", VERTICAL_HINT_X, 1050, 180);
     }
 
     void card(Canvas c, Item item, int x, int y, boolean selected) {
@@ -316,7 +434,7 @@ final class Board extends View {
         if (percent >= 0) {
             text(c, "已看 " + percent + "%", x + 241, y + 185, 20, SOFT, 130, false);
             box(c, x + 21, y + 199, 340, 5, 3, 0x60ffffff);
-            box(c, x + 21, y + 199, 340 * percent / 100f, 5, 3, MINT);
+            box(c, x + 21, y + 199, 340 * percent / 100f, 5, 3, ACCENT);
         }
         text(c, part, x + 20, y + 185, 21, SOFT, percent >= 0 ? 208 : 340, false);
         if (selected) {
@@ -397,29 +515,31 @@ final class Board extends View {
         c.drawRect(0, 0, 1920, 1080, p);
         p.setShader(null);
         c.restore();
-        icon(c, h.banners.get(TV), 96, 32, 128, 72, 9);
-        text(c, "电视直播", 249, 83, 40, WHITE, 400, true);
-        text(c, "返回首页  ›", 1500, 83, 25, SOFT, 185, false);
+        // The transparent EasyTV asset has inset artwork. Align its visible left edge with the video.
+        tvMark.setBounds(78, 18, 182, 122);
+        tvMark.draw(c);
+        text(c, "电视直播", 184, 83, 40, WHITE, 400, true);
+        directionHint(c, "返回首页", 1500, 83, 90);
         text(c, clock(), 1710, 83, 33, WHITE, 145, true);
         if (!h.ready) {
             box(c, 96, 140, 1136, 639, 20, 0xff102536);
             center(c, h.problem.isEmpty() ? "正在加载直播" : h.problem, 664, 473, 30, SOFT);
         } else {
-            box(c, 448, 49, 102, 41, 12, 0x4d061623);
-            box(c, 462, 64, 11, 11, 6, 0xffff6970);
-            text(c, "直播", 484, 78, 22, WHITE, 61, true);
+            box(c, 370, 49, 102, 41, 12, 0x4d061623);
+            box(c, 384, 64, 11, 11, 6, LIVE_GREEN);
+            text(c, "直播", 406, 78, 22, WHITE, 61, true);
         }
         int cur = h.current();
         String station = h.last.optString("station", "电视直播");
         JSONArray row = h.guide.optJSONArray(cur);
         text(c, row == null ? station : row.optString(2), 96, 869, 42, WHITE, 882, true);
         if (row != null) {
-            text(c, station, 1005, 865, 24, MINT, 240, false);
+            text(c, station, 1005, 865, 24, ACCENT, 240, false);
             long start = row.optLong(0), end = row.optLong(1);
             text(c, time.format(new Date(start)), 96, 944, 24, SOFT, 95, false);
             text(c, time.format(new Date(end)), 1153, 944, 24, SOFT, 100, false);
             box(c, 186, 929, 944, 7, 4, 0x50ffffff);
-            box(c, 186, 929, 944f * (System.currentTimeMillis() - start) / (end - start), 7, 4, MINT);
+            box(c, 186, 929, 944f * (System.currentTimeMillis() - start) / (end - start), 7, 4, ACCENT);
             JSONArray next = h.guide.optJSONArray(cur + 1);
             if (next != null)
                 text(c, "接下来    " + time.format(new Date(next.optLong(0))) + "    " + next.optString(2),
@@ -439,16 +559,16 @@ final class Board extends View {
             if (r == null)
                 break;
             boolean now = ix == cur;
-            int color = now ? MINT : r.optLong(1) <= System.currentTimeMillis() ? MUTED : WHITE;
+            int color = now ? ACCENT : r.optLong(1) <= System.currentTimeMillis() ? MUTED : WHITE;
             if (now)
                 box(c, x, y, 545, 76, 15, 0xff174049);
             text(c, time.format(new Date(r.optLong(0))), x + 16, y + 47, 23, color, 85, false);
-            box(c, x + 103, y + 33, 10, 10, 5, now ? MINT : MUTED);
+            box(c, x + 103, y + 33, 10, 10, 5, now ? LIVE_GREEN : MUTED);
             if (j < 7 && ix + 1 < h.guide.length())
                 box(c, x + 107, y + 49, 2, 58, 1, 0x44778290);
             text(c, r.optString(2), x + 135, y + 47, 25, color, now ? 301 : 397, now);
             if (now)
-                text(c, "直播中", x + 456, y + 47, 21, MINT, 85, false);
+                text(c, "直播中", x + 456, y + 47, 21, LIVE_GREEN, 85, false);
         }
         box(c, x, 890, 546, 2, 1, 0x22ffffff);
         text(c, "↑ ↓   浏览节目单       确定   打开电视直播", x, 956, 24, SOFT, 570, false);
