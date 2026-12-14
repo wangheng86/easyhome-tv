@@ -97,8 +97,8 @@
 
 通过 `adb logcat -s EasyHome` 查看 `sky frame`，`loadMs` 为本次开始加载到首帧的耗时，包含播放器准备和解码，切片时不包含前一条的淡出时间。仅在回到前台后的第一条记录用 `sinceResumeMs` 衡量从 onResume 到首帧的时间。两个值均不含后续渐入时长。
 
-- 按 [Sonoma 屏保目录](https://github.com/zhongzachary/sonoma-screen-savers) 的素材 ID 匹配 [Apple 官方清单](https://sylvan.apple.com/Aerials/resources-16.tar) 中的 114 条 1080p H.264 视频，省去高帧率 HEVC 版本。地址同时核对了 [aerial-tv 清单](https://github.com/pengchujin/aerial-tv/blob/main/app/src/main/assets/aerials.json)。部分 Android TV 缺少 Apple Root CA，应用仅为 sylvan.apple.com 补充 macOS 系统钥匙串中的 Apple Root CA，保留主机名及证书链校验。
-- NASA 视频来自 NASA Goddard Space Flight Center / Scientific Visualization Studio 的 [Tour of the Moon](https://svs.gsfc.nasa.gov/4619/) 和 [Evolution of the Moon](https://svs.gsfc.nasa.gov/10930/)。
+部分 Android TV 缺少 Apple Root CA。应用仅为 `sylvan.apple.com` 补充 macOS 系统钥匙串中的 Apple Root CA，保留主机名及证书链校验。
+
 - 在 [Scenery.java](src/main/java/com/aiyakuaile/easyhome/Scenery.java) 的 `FILMS` 中添加同类视频。在 `Source` 中新增来源时会自动生成开关。保留已有枚举名以兼容已保存的偏好。清单随应用更新。
 
 ## 常驻与恢复
@@ -128,3 +128,26 @@ javac -d build/local-tests "$src/CoverCache.java" "$src/Scenery.java" tools/Cove
 java -cp build/local-tests com.aiyakuaile.easyhome.CoverCacheTest
 java -cp build/local-tests com.aiyakuaile.easyhome.SceneryTest
 ```
+
+## 开源项目与致谢
+
+感谢以下项目的作者和贡献者。版本号见 [构建配置](build.gradle)。
+
+| 项目 | 在轻桌面中的用途 | 上游许可或说明 |
+| --- | --- | --- |
+| [pengchujin/aerial-tv](https://github.com/pengchujin/aerial-tv) | 参考 Android TV 航拍播放体验，使用 [aerials.json](https://github.com/pengchujin/aerial-tv/blob/main/app/src/main/assets/aerials.json) 整理和核对 Apple 视频地址 | [MIT](docs/licenses/aerial-tv-MIT.txt) · © 2026 pengchujin |
+| [zhongzachary/sonoma-screen-savers](https://github.com/zhongzachary/sonoma-screen-savers) | 参考屏保目录与分类，按素材 ID 匹配适合电视播放的版本 | 仓库未列出独立许可证，参见[作者的素材说明](https://github.com/zhongzachary/sonoma-screen-savers#macos-wallpapers) |
+| [aiyakuaile/easy_tv_live](https://github.com/aiyakuaile/easy_tv_live) 与 [wangheng86/easy_tv_live](https://github.com/wangheng86/easy_tv_live) | EasyTV 直播应用及其适配分支。直播页使用分支的[电视图标](https://github.com/wangheng86/easy_tv_live/blob/cf3577e622827596c93950bdbed6797a793d1e82/android/app/src/main/res/drawable/easyiptv_startup_mark.xml)，仅重命名为 `easytv_mark.xml`，图形未改动 | [CC BY-NC-SA 4.0](https://github.com/aiyakuaile/easy_tv_live/blob/main/LICENSE) |
+| [AndroidX Media3 / ExoPlayer](https://github.com/androidx/media) | 背景视频播放、HLS 直播预览与内存缓冲 | [Apache 2.0](https://github.com/androidx/media/blob/release/LICENSE) |
+| [AndroidX](https://github.com/androidx/androidx) | Core、Lifecycle、Annotation 和 ExifInterface 等基础依赖 | [Apache 2.0](https://github.com/androidx/androidx/blob/androidx-main/LICENSE.txt) |
+| [JetBrains/Kotlin](https://github.com/JetBrains/kotlin) | Kotlin 标准库 | [Apache 2.0](https://github.com/JetBrains/kotlin/blob/master/license/LICENSE.txt) |
+| [Gradle](https://github.com/gradle/gradle) | 项目构建与 Gradle Wrapper | [Apache 2.0](https://github.com/gradle/gradle/blob/master/LICENSE) |
+
+轻桌面通过 EasyTV 适配版的本地扩展 `LastLiveProvider` 读取上次频道和节目单。上游原版未提供这个接口，单独安装原版无法启用直播预览。
+
+### 视频素材来源
+
+- **Apple Aerial** · 114 条 1080p H.264 视频的地址与 [Apple 官方清单](https://sylvan.apple.com/Aerials/resources-16.tar) 一致。视频由 Apple 服务器提供，权利归 Apple 及相应创作者或权利人所有。APK 内的 [离线短片](src/main/assets/72.mp4) 截自[夏威夷海岸原片](https://sylvan.apple.com/Videos/comp_H007_C003_PS_v01_SDR_PS_20180925_SDR_2K_AVC.mov) 开头约 14 秒。
+- **NASA Goddard Space Flight Center / Scientific Visualization Studio** · 月球视频来自 [Tour of the Moon](https://svs.gsfc.nasa.gov/4619/) 和 [Evolution of the Moon](https://svs.gsfc.nasa.gov/10930/)，制作署名见各自的原始页面。
+
+以上项目的许可信息仅说明相应项目的授权情况。视频、直播画面和第三方应用图标的使用条件请分别查阅原始来源。
