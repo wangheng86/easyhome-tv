@@ -39,12 +39,13 @@ final class Board extends View {
     static final String[] names = {"哔哩哔哩", "酷喵", "腾讯视频", "全部应用", "设置"};
     static final int[] colors = {0xffa6446b, 0xff026b97, 0xff17776e};
     private static final int LIVE_GREEN = 0xff4ddbb2;
-    private final Drawable tvMark;
+    private final Drawable tvMark, miMark;
 
     Board(Home activity) {
         super(activity);
         h = activity;
         tvMark = activity.getDrawable(R.drawable.easytv_mark);
+        miMark = activity.getDrawable(R.drawable.xiaomi);
         setWillNotDraw(false);
     }
     void close() {
@@ -53,6 +54,7 @@ final class Board extends View {
     void fetch() {
         for (Item i : h.items) {
             String url = i.art;
+            if (url.startsWith("tmdb:") && !MiBox.APP.equals(i.app)) continue;
             if (url.isEmpty() || art.get(url) != null || !pending.add(url))
                 continue;
             images.execute(() -> {
@@ -88,20 +90,10 @@ final class Board extends View {
     }
 
     // Only vendor CDNs, never arbitrary broadcast destinations or file URIs.
+    @androidx.annotation.WorkerThread
     Bitmap cover(String raw) {
         HttpURLConnection conn = null;
         try {
-            URL url = new URL(raw.replaceFirst("^http:", "https:"));
-            if (!url.getProtocol().equals("https") || url.getPort() != -1 || url.getUserInfo() != null)
-                return null;
-            boolean ok = false;
-            for (String suffix :
-                new String[] {".ott.cibntv.net", ".hdslb.com", ".biliimg.com", ".gtimg.cn", ".qpic.cn",
-                    ".gtimg.com", ".alicdn.com", ".ykimg.com", ".youku.com", ".bilivideo.com", ".qq.com"})
-                if (url.getHost().endsWith(suffix))
-                    ok = true;
-            if (!ok)
-                return null;
             File dir = new File(h.getCacheDir(), "covers");
             File file = new File(dir, UUID.nameUUIDFromBytes(raw.getBytes("UTF-8")).toString());
             if (file.isFile() && file.length() <= CoverCache.MAX_FILE
@@ -111,6 +103,19 @@ final class Board extends View {
                 Bitmap saved = thumbnail(BitmapFactory.decodeFile(file.getPath(), cached));
                 if (saved != null) return saved;
             }
+            if (raw.startsWith("tmdb:")) raw=Tmdb.backdrop(h,raw.substring(5));
+            if (raw.isEmpty()) return null;
+            URL url = new URL(raw.replaceFirst("^http:", "https:"));
+            if (!url.getProtocol().equals("https") || url.getPort() != -1 || url.getUserInfo() != null)
+                return null;
+            boolean ok = "image.tmdb.org".equals(url.getHost());
+            for (String suffix :
+                new String[] {".ott.cibntv.net", ".hdslb.com", ".biliimg.com", ".gtimg.cn", ".qpic.cn",
+                    ".gtimg.com", ".alicdn.com", ".ykimg.com", ".youku.com", ".bilivideo.com", ".qq.com"})
+                if (url.getHost().endsWith(suffix))
+                    ok = true;
+            if (!ok)
+                return null;
             conn = (HttpURLConnection) url.openConnection();
             conn.setUseCaches(false);
             conn.setConnectTimeout(4000);
@@ -255,17 +260,29 @@ final class Board extends View {
         c.restore();
     }
 
+    // Same left-to-right surface and edge opacity as EasyTV TvPanelStyle.gradient.
+    private static Shader panelGradient(float left, float width) {
+        return new LinearGradient(left, 0, left + width, 0,
+            new int[] {0xc70f141b, 0xc70f141b, 0xa60f141b},
+            new float[] {0f, .9f, 1f}, Shader.TileMode.CLAMP);
+    }
+
+    private final Shader sourcesPanel = panelGradient(600, 720);
+    private final Shader gridPanel = panelGradient(0, 1920);
+    private static final int PANEL_ROW = 0x18ffffff, PANEL_SELECTED = 0x487d90a8;
+
     void sources(Canvas c) {
         Scenery.Source[] entries = Scenery.Source.values();
         int top = (1080 - 232 - entries.length * 96) / 2;
-        c.drawColor(0x55030b15);
-        box(c, 600, top, 720, 232 + entries.length * 96, 36, 0xf5112133);
+        paint(WHITE);
+        p.setShader(sourcesPanel);
+        c.drawRoundRect(600, top, 1320, top + 232 + entries.length * 96, 36, 36, p);
         text(c, "背景视频来源", 662, top + 82, 40, WHITE, 550, true);
         int y = top + 124;
         for (int i = 0; i < entries.length; i++, y += 96) {
             boolean on = h.sources.contains(entries[i]);
             boolean selected = i == h.sourceRow;
-            box(c, 658, y, 604, 76, 16, selected ? 0xff354c64 : 0xff1d3043);
+            box(c, 658, y, 604, 76, 16, selected ? PANEL_SELECTED : PANEL_ROW);
             if (selected) border(c, 658, y, 604, 76);
             text(c, entries[i].title, 690, y + 49, 29, WHITE, 400, selected);
             box(c, 1160, y + 20, 70, 36, 18, on ? ACCENT : 0xff57697b);
@@ -403,22 +420,56 @@ final class Board extends View {
             directionHint(c, "常用应用", VERTICAL_HINT_X, 1050, 180);
     }
 
+    // Stable artwork for a title, including offline use.
+    private static final int[] DUSK={0xff824363,0xff0f607e,0xffa75136,0xff37635e,0xff544c93,0xff225c57,0xff3f4384};
+    private static final int[] HAZE={0xffffb29d,0xffacd6ea,0xffffc278,0xffddcf9f,0xffefb5cd,0xffa5ddc6,0xffaaa4ed};
+    private final Path ridge=new Path();
+    private void landscape(Canvas c,String title,int x,int y) {
+        int seed=title.hashCode(), n=Math.floorMod(seed,DUSK.length);
+        c.save();
+        c.translate(x,y);
+        fade(c,0,0,383,132,DUSK[n],HAZE[n]);
+        paint(HAZE[n]);
+        c.drawRect(0,131,383,218,p);
+        int sx=213+Math.floorMod(seed>>4,116), sy=54+Math.floorMod(seed>>8,29);
+        paint(0x20fff8cb);
+        c.drawCircle(sx,sy,52,p);
+        paint(0xdffff4d3);
+        c.drawCircle(sx,sy,23+n,p);
+        for (int j=0;j<3;j++) {
+            ridge.rewind();
+            ridge.moveTo(0,218);
+            for (int i=0;i<=24;i++) {
+                float height=(float)(Math.sin(i*.27+n+j*2)*18+Math.sin(i*.67+n*3-j)*7);
+                ridge.lineTo(i*16,90+j*23+height+((seed>>>i)&7));
+            }
+            ridge.lineTo(384,218);
+            ridge.close();
+            paint(j==0?0x60423155:j==1?0x88423457:0xb11c3146);
+            c.drawPath(ridge,p);
+        }
+        c.restore();
+    }
+
     void card(Canvas c, Item item, int x, int y, boolean selected) {
         int brand = Math.max(0, Arrays.asList(APPS).indexOf(item.app));
         if (selected)
             border(c, x, y, 383, 218);
         clip(c, x, y, 383, 218, 16);
-        c.drawColor(colors[brand]);
+        boolean mi=MiBox.APP.equals(item.app);
+        c.drawColor(mi?0xff84472f:colors[brand]);
         Bitmap b = art.get(item.art);
         if (b != null) {
             float s = Math.max(383f / b.getWidth(), 218f / b.getHeight());
             float dx = (383 - s * b.getWidth()) / 2, dy = (218 - s * b.getHeight()) / 2;
             paint(WHITE);
             c.drawBitmap(b, null, new RectF(x + dx, y + dy, x + 383 - dx, y + 218 - dy), p);
+        } else if (mi) {
+            landscape(c,item.title,x,y);
         } else
             icon(c, h.banners.get(item.app), x, y, 383, 216, 0);
         fade(c, x, y + 35, 383, 183, 0, 0xfc030811);
-        icon(c, h.logos.get(item.app), x + 18, y + 15, 39, 39, 8);
+        icon(c, mi ? miMark : h.logos.get(item.app), x + 18, y + 15, 39, 39, mi ? 0 : 8);
         text(c, item.title, x + 20, y + 148, 28, WHITE, selected ? 278 : 340, true);
         String part = item.part;
         if (part.matches("[0-9]{1,4}"))
@@ -443,6 +494,14 @@ final class Board extends View {
         }
         c.restore();
     }
+    // Match EasyTV TvPanelStyle.gradient. Replace the home scrim inside the
+    // tile so its opacity is applied only once over the video surface.
+    private final Paint systemTile = new Paint(Paint.ANTI_ALIAS_FLAG);
+    {
+        systemTile.setShader(panelGradient(0, 254));
+        systemTile.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC));
+    }
+
     void apps(Canvas c) {
         text(c, "常用应用", 272, 801, 32, WHITE, 240, true);
         for (int i = 0; i < 5; i++) {
@@ -455,12 +514,15 @@ final class Board extends View {
             if (i < 3)
                 icon(c, h.banners.get(APPS[i]), x, y, 254, 143, 16);
             else {
-                box(c, x, y, 254, 143, 16, 0xffc0cedd);
+                c.save();
+                c.translate(x, y);
+                c.drawRoundRect(0, 0, 254, 143, 16, 16, systemTile);
+                c.restore();
                 if (i == 3)
                     for (int j = 0; j < 4; j++)
-                        box(c, x + 100 + j % 2 * 31, y + 44 + j / 2 * 31, 24, 24, 5, 0xff344859);
+                        box(c, x + 100 + j % 2 * 31, y + 44 + j / 2 * 31, 24, 24, 5, ACCENT);
                 else {
-                    paint(0xff344859);
+                    paint(ACCENT);
                     p.setStyle(Paint.Style.STROKE);
                     p.setStrokeWidth(6);
                     c.drawCircle(x + 127, y + 71, 22, p);
@@ -478,7 +540,9 @@ final class Board extends View {
         }
     }
     void grid(Canvas c) {
-        c.drawColor(0xf3091624);
+        paint(WHITE);
+        p.setShader(gridPanel);
+        c.drawRect(0, 0, 1920, 1080, p);
         text(c, "全部应用", 120, 105, 44, WHITE, 600, true);
         if (h.labels.isEmpty()) {
             center(c, "正在加载应用", 960, 540, 30, SOFT);
@@ -488,7 +552,7 @@ final class Board extends View {
         text(c, (h.grid + 1) + " / " + h.labels.size(), 1630, 105, 30, SOFT, 230, false);
         for (int i = start; i < Math.min(start + 20, h.labels.size()); i++) {
             int x = 120 + (i % 5) * 340, y = 165 + (i - start) / 5 * 217;
-            box(c, x, y, 310, 178, 18, 0xff1a3043);
+            box(c, x, y, 310, 178, 18, i == h.grid ? PANEL_SELECTED : PANEL_ROW);
             if (i == h.grid)
                 border(c, x, y, 310, 178);
             icon(c, h.logos.get(h.packages.get(i)), x + 109, y + 19, 92, 92, 15);

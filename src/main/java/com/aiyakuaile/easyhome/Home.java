@@ -28,6 +28,9 @@ public final class Home extends Activity {
     static final int SKY = -1, SHELF = 0, APPS_PAGE = 1, LIVE = 2, GRID = 3, SOURCES = 4;
     static final Uri LAST = Uri.parse("content://com.aiyakuaile.tvlive.preview/last");
     final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService boxWorker=Executors.newSingleThreadExecutor();
+    private boolean openingBox, movedSinceResume;
+    private int boxSession;
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     final List<String> packages = new ArrayList<>(), labels = new ArrayList<>();
     final Map<String, Drawable> logos = new HashMap<>(), banners = new HashMap<>();
@@ -201,6 +204,21 @@ public final class Home extends Activity {
         handler.postDelayed(tick, 15000);
         board.trimDiskCache();
         refresh(Timeline.resume(this));
+        movedSinceResume=false;
+        int session=++boxSession;
+        if (MiBox.paired(this)) boxWorker.execute(()->{
+            try {
+                MiBox.pull(getApplicationContext());
+                handler.post(()->{
+                    if (!visible || session!=boxSession || pressed) return;
+                    refresh();
+                    if (!movedSinceResume && mode==SHELF) {
+                        focus=first=0;
+                        board.invalidate();
+                    }
+                });
+            } catch (Exception e) { Log.i(TAG,"Box offline, using last snapshot"); }
+        });
         worker.execute(() -> {
             Timeline.sync(getApplicationContext());
             handler.post(() -> {
@@ -233,6 +251,7 @@ public final class Home extends Activity {
     }
     @Override
     protected void onDestroy() {
+        boxWorker.shutdownNow();
         worker.shutdownNow();
         catalog.shutdownNow();
         board.close();
@@ -244,7 +263,7 @@ public final class Home extends Activity {
     }
     void refresh(List<Item> snapshot) {
         String key = focus < items.size() ? items.get(focus).key : "";
-        items = snapshot;
+        items = MiBox.combine(this,snapshot);
         for (int i = 0; i < items.size(); i++)
             if (items.get(i).key.equals(key))
                 focus = i;
@@ -274,6 +293,7 @@ public final class Home extends Activity {
         ready = false;
     }
 
+    @androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
     void prepare(boolean live, String agent) {
         problem = "";
         ready = false;
@@ -628,6 +648,10 @@ public final class Home extends Activity {
         } else if (!items.isEmpty()) {
             try {
                 Item card = items.get(focus);
+                if (MiBox.APP.equals(card.app)) {
+                    openBox(card);
+                    return;
+                }
                 Intent intent = card.open();
                 Timeline.pending(this, card);
                 launch(intent);
@@ -637,6 +661,25 @@ public final class Home extends Activity {
         } else
             page(APPS_PAGE);
     }
+    private void openBox(Item card) {
+        if (openingBox) return;
+        Intent input=MiBox.input();
+        if (input.resolveActivity(getPackageManager())==null) {
+            toast("未找到电视输入源");
+            return;
+        }
+        openingBox=true;
+        int session=boxSession;
+        boxWorker.execute(()->{
+            String error=MiBox.play(getApplicationContext(),card);
+            handler.post(()->{
+                openingBox=false;
+                if (!visible || session!=boxSession || mode!=SHELF) return;
+                if (error==null) launch(input);
+                else toast(error);
+            });
+        });
+    }
     void toast(String msg) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
     }
@@ -644,13 +687,16 @@ public final class Home extends Activity {
         if (!pressed || mode != SHELF || items.isEmpty())
             return;
         removed = true;
-        Timeline.remove(this, items.get(focus));
+        Item item=items.get(focus);
+        if (MiBox.APP.equals(item.app)) MiBox.remove(this,item);
+        else Timeline.remove(this,item);
         refresh();
         toast("已从继续观看移除");
     };
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int k = e.getKeyCode();
+        if (e.getAction()==KeyEvent.ACTION_DOWN) movedSinceResume=true;
         // A second key acts on the destination even during the outgoing animation.
         if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) finishLiveChange();
         if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER

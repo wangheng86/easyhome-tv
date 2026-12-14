@@ -25,5 +25,7 @@
         <provider android:name=".Timeline" android:authorities="com.aiyakuaile.easyhome.timeline"
             android:exported="false"/>
         <service android:name=".History" android:exported="false"/>
+        <provider android:name="com.aiyakuaile.link.Setup" android:authorities="${applicationId}.setup"
+            android:permission="android.permission.DUMP" android:exported="true" android:process=":ui"/>
     </application>
 </manifest>

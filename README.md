@@ -1,18 +1,27 @@
 # EasyHome TV · 轻桌面
 
-为索尼 X9500G 开发的轻量 Android TV 桌面。首页展示跨平台的继续观看时间线，背景循环播放随机排序的公网视频。用遥控器上键进入沉浸模式，下键打开常用应用，在首张卡片按左键预览 EasyTV 直播。
+为索尼 X9500G 开发的轻量 Android TV 桌面。首页把哔哩哔哩、酷喵、腾讯视频和可选的小米盒子记录合并为一行，按最近观看时间排序。向上进入沉浸播放，向下打开常用应用，在第一张卡片按左键预览 EasyTV 直播。
 
-![轻桌面首页，洛杉矶日落背景下展示哔哩哔哩、酷喵和腾讯视频的继续观看记录与进度](docs/screenshots/home.jpg)
+![Sony X9500G 首页，格陵兰傍晚背景下显示带小米标识的三张 TMDB 封面和酷喵续播卡片](docs/screenshots/home.jpg)
+
+## 小米盒子 5 跨设备续播
+
+在盒子上安装[轻桌面伴侣](companion/README.md)，启用监听并与电视配对。回到 Sony 首页时，轻桌面先显示缓存，再通过局域网更新最近观看的节目。选中左上角带橙色小米标识的卡片，按确定键，盒子打开对应集数或期号，电视自动切到 HDMI 4。
+
+- **可独立使用**。不配对也能使用电视本机的时间线。首次配对需要 ADB，日常同步和续播无需电脑或 ADB。
+- **续播位置由小米播放器保存**。伴侣从启用后开始记录节目，不导入旧历史。小米卡片显示集数或日期，缺少可靠进度时不显示百分比，也不自动判断完播。
+- **海报可选**。在 Sony 端[配置 TMDB](companion/README.md#tmdb-横版封面) 后按片名查找横版剧照。未配置、匹配有歧义或下载失败时显示本地山景。
+- **设备限制**。当前在 X9500G 和已开机的小米盒子 5 上验证，HDMI 4 对应输入 HW5。其他电视或接口需要调整 [MiBox.java](src/main/java/com/aiyakuaile/easyhome/MiBox.java)。不自动唤醒离线盒子。
 
 ## 真机截图
 
-以下画面来自索尼 X9500G。沉浸模式和全部应用取自电视录屏，直播预览与来源设置取自同一台电视的截图。
-
-| 沉浸播放 | 电视直播与节目单 |
+| Sony 本机三平台续播 | 小米盒子本地山景卡片 |
 | --- | --- |
+| ![哔哩哔哩、酷喵和腾讯视频的进度](docs/screenshots/local.jpg) | ![未使用 TMDB 时的小米盒子卡片](docs/screenshots/fallback.jpg) |
+| **沉浸播放** | **电视直播与节目单** |
 | ![旧金山渡轮大厦，左上显示地点，右上显示时间](docs/screenshots/immersive.jpg) | ![直播预览和右侧节目单](docs/screenshots/live.jpg) |
-| **背景视频来源** | **全部应用** |
-| ![五组视频来源的独立开关](docs/screenshots/sources.jpg) | ![遥控器导航的应用网格](docs/screenshots/apps.jpg) |
+| **背景视频来源** | **小米盒子上的轻桌面伴侣** |
+| ![半透明的背景视频来源面板](docs/screenshots/sources.jpg) | ![伴侣已绑定并在局域网监听，左侧显示最近节目，右侧显示服务记录](docs/screenshots/companion.jpg) |
 
 ## 遥控器操作
 
@@ -39,7 +48,9 @@
 使用 JDK 17、Android SDK 36 和仓库内的 Gradle Wrapper。设置 `ANDROID_HOME` 或在本地 `local.properties` 配置 `sdk.dir`。首次构建需要下载 Gradle 和依赖。
 
 ```sh
-./gradlew assembleLauncher assembleLean
+./gradlew :assembleLauncher :assembleLean
+# 可选，构建小米盒子伴侣
+./gradlew :companion:assembleDebug
 ```
 
 `src/main/assets/72.mp4` 仅用于网络异常时的本地回退。公开分发前需确认素材授权或替换为可分发素材。
@@ -64,10 +75,12 @@
 
 - 首页第一项左键进入「电视直播」。检查画面和 EasyTV 最近一次实际播放的频道相同，上下滚动节目单不重新拉流，确定直接打开 EasyTV。没有节目单的频道仅显示频道名称。
 - 用桌面版时按 HOME 回到轻桌面，首页按返回应留在桌面。轻桌面离开前台时释放视频播放器。预览默认静音，声音由 EasyTV 正式播放时接管。
-- 打开一次轻桌面后启动本地前台服务，接收哔哩哔哩和酷喵的后续观看记录，默认桌面版重启后应自行恢复监听。独立版需要再次打开应用。腾讯使用系统 Watch Next，只有匹配到的卡片可补充广播进度。不向其他应用发送观看记录。
+- 打开一次轻桌面后启动本地前台服务，接收哔哩哔哩和酷喵的后续观看记录，默认桌面版重启后应自行恢复监听。独立版需要再次打开应用。腾讯使用系统 Watch Next，只有匹配到的卡片可补充广播进度。本机平台的记录不会同步到盒子。
 - 时间线按观看时间降序，每个平台的同一剧集保留一项，最多 10 项。长按确定约 750 毫秒移除本地卡片，不删除视频平台的原记录。仅在平台提供有效时长和进度且达到片尾时判定完播。
 
 ## 数据边界
+
+配对后，盒子只向配对电视提供最近节目的片名、节目 ID、集数或期号、记录时间。电视发回选定的节目 ID 和集数或期号。启用 TMDB 后，电视会向 TMDB 发送小米节目的片名进行搜索。配对密钥与 TMDB Token 均保存在应用私有目录，不需要写入源码。
 
 直播画面取自 EasyTV 上次首帧确认后的私有快照。签名权限及调用包名同时校验。快照含该频道的媒体地址、User-Agent 和节目单，不要导出私有文件。节目单随 EasyTV 直播播放更新，过期后需重新播放该频道。测试包不包含个人 M3U 文件。直播预览与航拍互斥。背景播放时不解码音轨。
 
@@ -107,7 +120,7 @@
 - 暂停即释放播放器，停止时丢弃内存中的封面和不在使用的应用列表。取消原来的 20 秒强制退出，界面进程由 Android 按内存压力回收，无保活或唤醒。后台收到内存压力通知时清空图标和应用列表。应用缓存目录保存至多 10 张封面，一天后按需更新，解码后按卡片尺寸裁剪。
 - 回到前台时一次 IPC 清除腾讯待匹配状态并获取时间线快照，后台同步 Watch Next。品牌图标异步读取，聚焦全部应用时提前查询列表。直播和航拍在前台共用一个播放器，暂停或启动其他应用时释放。
 - 验收需合计两进程 PSS，记录切出后界面 PID、视频解码器、历史服务及三条广播的状态。用 am start -W 调起轻桌面记录 TotalTime，另从系统 START 到播放器首帧计算背景等待。界面渲染用 dumpsys gfxinfo com.aiyakuaile.easyhome:ui 按动作分段重置，视频从 SurfaceFlinger 单独采样。
-- 当前 X9500G 的 Watch Next 可补查腾讯卡片。酷喵的历史列表请求在普通应用实测中未收到对应回复，B 站没有发现可用的主动补查入口。成品不自动发起额外的第三方历史同步。
+- 当前 X9500G 的 Watch Next 可补查腾讯卡片。酷喵的历史列表请求在普通应用实测中未收到对应回复，B 站没有发现可用的主动补查入口。与小米伴侣配对后，回到前台时会额外同步盒子记录。
 
 ## 电视存储
 
@@ -119,7 +132,7 @@
 
 ## 本地验证
 
-在仓库根目录用 JDK 17 运行以下测试，无需连接电视。测试覆盖封面缓存边界、视频地址去重、五组来源的全部 32 种开关组合和随机播放顺序。公网可达性、解码和第三方应用的续播行为需要另行验证。
+在仓库根目录用 JDK 17 运行以下测试，无需连接电视。测试覆盖封面缓存边界、视频地址去重、五组来源的全部 32 种开关组合和随机播放顺序，以及加密通信的往返与拒绝错误报文测试。公网可达性、解码和第三方应用的续播行为需要另行验证。
 
 ```sh
 src=src/main/java/com/aiyakuaile/easyhome
@@ -127,6 +140,8 @@ mkdir -p build/local-tests
 javac -d build/local-tests "$src/CoverCache.java" "$src/Scenery.java" tools/CoverCacheTest.java tools/SceneryTest.java
 java -cp build/local-tests com.aiyakuaile.easyhome.CoverCacheTest
 java -cp build/local-tests com.aiyakuaile.easyhome.SceneryTest
+javac -d build/local-tests link/src/com/aiyakuaile/link/Wire.java tools/WireTest.java
+java -cp build/local-tests WireTest
 ```
 
 ## 开源项目与致谢
@@ -151,3 +166,9 @@ java -cp build/local-tests com.aiyakuaile.easyhome.SceneryTest
 - **NASA Goddard Space Flight Center / Scientific Visualization Studio** · 月球视频来自 [Tour of the Moon](https://svs.gsfc.nasa.gov/4619/) 和 [Evolution of the Moon](https://svs.gsfc.nasa.gov/10930/)，制作署名见各自的原始页面。
 
 以上项目的许可信息仅说明相应项目的授权情况。视频、直播画面和第三方应用图标的使用条件请分别查阅原始来源。
+
+### 小米盒子标识及封面
+
+小米盒子卡片使用[小米官网图标](https://i02.appmifile.com/i18n/scm/favicon.png)标注播放来源。标识归小米所有。可在电视端[配置 TMDB](companion/README.md#tmdb-横版封面) 获取横版剧照，图片与元数据来自 [TMDB](https://www.themoviedb.org/)。
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
