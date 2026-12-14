@@ -60,7 +60,18 @@ public final class Home extends Activity {
     final EnumSet<Source> sources = EnumSet.noneOf(Source.class);
     List<Scenery> filmOrder = Collections.emptyList();
     Scenery film;
-    int sourceRow, failures;
+    int settingsRow, failures;
+    enum SkyElement {
+        TITLE("视频标题", "keepSkyTitle"),
+        CLOCK("时钟", "keepSkyClock");
+
+        final String label, key;
+        SkyElement(String label, String key) {
+            this.label = label;
+            this.key = key;
+        }
+    }
+    final EnumSet<SkyElement> pinnedSky = EnumSet.noneOf(SkyElement.class);
     long filmStarted, resumedAt;
     boolean macHalfRate, macUnavailable;
     int lastRendered, lastDropped;
@@ -142,6 +153,11 @@ public final class Home extends Activity {
     public void onCreate(Bundle b) {
         super.onCreate(b);
         SharedPreferences prefs = getSharedPreferences("scenery", MODE_PRIVATE);
+        boolean legacy = prefs.getBoolean("keepSkyInfo", false);
+        for (SkyElement element : SkyElement.values()) {
+            boolean inherited = legacy && (element == SkyElement.TITLE || element == SkyElement.CLOCK);
+            if (prefs.getBoolean(element.key, inherited)) pinnedSky.add(element);
+        }
         // City clips used to share the aerial switch. Inherit it until explicitly changed.
         if (!prefs.contains(Source.CITY.name()) && prefs.contains(Source.AIR.name()))
             prefs.edit().putBoolean(Source.CITY.name(), prefs.getBoolean(Source.AIR.name(), true)).apply();
@@ -500,7 +516,7 @@ public final class Home extends Activity {
         if (next == null) {
             release();
             film = null;
-            problem = "动态背景已关闭，按上键选择视频来源";
+            problem = "动态背景已关闭，按上键进入设置";
             board.invalidate();
             return;
         }
@@ -523,8 +539,16 @@ public final class Home extends Activity {
         board.invalidate();
     }
 
-    void toggleSource() {
-        Source source = Source.values()[sourceRow];
+    void toggleSetting() {
+        if (settingsRow >= SourcePanel.INFO_ROW) {
+            SkyElement element = SkyElement.values()[settingsRow - SourcePanel.INFO_ROW];
+            if (!pinnedSky.remove(element)) pinnedSky.add(element);
+            getSharedPreferences("scenery", MODE_PRIVATE).edit()
+                .putBoolean(element.key, pinnedSky.contains(element)).apply();
+            board.invalidate();
+            return;
+        }
+        Source source = Source.values()[settingsRow];
         if (!sources.remove(source)) sources.add(source);
         if (source == Source.MAC) macUnavailable = macHalfRate = false;
         getSharedPreferences("scenery", MODE_PRIVATE).edit()
@@ -738,7 +762,7 @@ public final class Home extends Activity {
             return;
         }
         if (mode == SOURCES) {
-            toggleSource();
+            toggleSetting();
             return;
         }
         if (mode == LIVE) {
@@ -747,7 +771,8 @@ public final class Home extends Activity {
             return;
         }
         if (mode == SKY) {
-            page(SHELF);
+            if (pinnedSky.size() == SkyElement.values().length || !problem.isEmpty()) page(SHELF);
+            else board.showSkyInfo();
             return;
         }
         if (mode == GRID) {
@@ -814,6 +839,14 @@ public final class Home extends Activity {
         refresh();
         toast("已从继续观看移除");
     };
+    private void focusHistory(int index) {
+        int oldFocus = focus, oldFirst = first;
+        focus = Math.max(0, Math.min(items.size() - 1, index));
+        first = Math.max(focus - 3, Math.min(first, focus));
+        if (focus != oldFocus) board.animateFocus(oldFocus);
+        if (first != oldFirst) board.animateRail();
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int k = e.getKeyCode();
@@ -840,14 +873,19 @@ public final class Home extends Activity {
             if (e.getAction() == KeyEvent.ACTION_UP) favorites.cancel(true);
             return true;
         }
-        if (k == KeyEvent.KEYCODE_BACK && mode == SHELF) {
-            if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled() && !isDefaultHome(this))
-                finish();
-            return true;
-        }
-        if (k == KeyEvent.KEYCODE_BACK && mode != SHELF) {
-            if (e.getAction() == KeyEvent.ACTION_UP)
+        if (k == KeyEvent.KEYCODE_BACK) {
+            if (e.getAction() != KeyEvent.ACTION_UP || e.isCanceled()) return true;
+            if (mode == SHELF || mode == APPS_PAGE) {
+                if (mode == SHELF && focus == 0 && first == 0 && !isDefaultHome(this)) {
+                    finish();
+                    return true;
+                }
+                if (mode == APPS_PAGE) favorites.focus(0);
+                page(SHELF);
+                focusHistory(0);
+            } else {
                 page(mode == GRID ? APPS_PAGE : mode == SOURCES ? SKY : SHELF);
+            }
             return true;
         }
         if (k < KeyEvent.KEYCODE_DPAD_UP || k > KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -868,7 +906,7 @@ public final class Home extends Activity {
         switch (mode) {
             case SOURCES:
                 if (up || down)
-                    sourceRow = Math.max(0, Math.min(Source.values().length - 1, sourceRow + d));
+                    settingsRow = Math.max(0, Math.min(SourcePanel.LAST_ROW, settingsRow + d));
                 break;
             case SKY:
                 if (down) page(SHELF);
@@ -888,15 +926,7 @@ public final class Home extends Activity {
                     page(APPS_PAGE);
                 else if (left && focus == 0 && e.getRepeatCount() == 0)
                     slideToTv();
-                else {
-                    int oldFocus = focus;
-                    focus = Math.max(0, Math.min(items.size() - 1, focus + d));
-                    if (oldFocus != focus) board.animateFocus(oldFocus);
-                    int old = first;
-                    first = Math.max(focus - 3, Math.min(first, focus));
-                    if (first != old)
-                        board.animateRail();
-                }
+                else focusHistory(focus + d);
                 break;
             case APPS_PAGE:
                 if (up)

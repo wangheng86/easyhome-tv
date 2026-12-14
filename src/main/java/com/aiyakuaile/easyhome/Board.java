@@ -362,7 +362,7 @@ final class Board extends FrameLayout {
         else if (h.mode != SKY || leavingShelf)
             home(c);
         else
-            drawSkyInfo(c, 1f, sourceHint);
+            drawSkyInfo(c, 1f, skyHints);
         hints.sync();
         if (h.favorites.editing != null && !h.favorites.moving) editMenu(c);
         c.restore();
@@ -393,7 +393,7 @@ final class Board extends FrameLayout {
             c.scale(getWidth() / 1920f, getHeight() / 1080f);
             if (catalog) grid(c);
             else {
-                headerText(c, 1f, WHITE);
+                headerText(c, 1f, WHITE, WHITE);
                 lowerShelf(c);
             }
             c.restore();
@@ -476,22 +476,43 @@ final class Board extends FrameLayout {
         invalidate();
     }
 
-    void drawSkyInfo(Canvas c, float opacity, boolean hint) {
+    void drawSkyInfo(Canvas c, float opacity, float hint) {
         if (!h.problem.isEmpty()) {
             center(c, h.problem, 960, 545, 30, Color.argb(Math.round(255 * opacity),255,255,255));
         } else if (h.ready && h.film != null) {
             skyHeader(c, opacity, SKY_SCALE);
-            if (hint) {
-                int save = c.save();
-                if (opacity < 1f) c.saveLayerAlpha(850, 940, 1070, 1000, Math.round(255 * opacity));
-                directionHint(c, "视频来源", VERTICAL_HINT_X, 984, 0);
-                c.restoreToCount(save);
-            }
+        }
+        if (hint > 0f && (h.ready || !h.problem.isEmpty())) {
+            int save = c.save();
+            if (opacity * hint < 1f)
+                c.saveLayerAlpha(810, 940, 1110, 1000, Math.round(255 * opacity * hint));
+            // Center both labels as one group, including the two chevrons.
+            directionHint(c, "设置", 834, 984, 0);
+            directionHint(c, "继续观看", 968, 984, 180);
+            c.restoreToCount(save);
         }
     }
 
-    boolean leavingShelf, sourceHint;
-    final Runnable hideInfo = this::hideSkyInfo;
+    boolean leavingShelf;
+    private float skyHints;
+    // One animation drives every unpinned element. Pinned elements only follow page transitions.
+    private float timedOpacity = 1f;
+    private android.animation.ValueAnimator infoFade;
+    private final Runnable hideInfo = () -> fadeTimedInfo(false);
+
+    private void fadeTimedInfo(boolean reveal) {
+        float hintsAtStart = skyHints;
+        infoFade = android.animation.ValueAnimator.ofFloat(timedOpacity, reveal ? 1f : 0f);
+        infoFade.setDuration(reveal ? 400 : 600);
+        infoFade.setInterpolator(reveal ? NAV : REVEAL);
+        infoFade.addUpdateListener(v -> {
+            timedOpacity = (float) v.getAnimatedValue();
+            if (!reveal) skyHints = hintsAtStart * (1f - v.getAnimatedFraction());
+            invalidate();
+        });
+        infoFade.start();
+    }
+
     private android.animation.ValueAnimator shelfMotion;
     private static final long SKY_INFO_MS = 10_000L;
     private static final float SKY_SCALE = 1.48f;
@@ -503,12 +524,14 @@ final class Board extends FrameLayout {
         shelfVisibility = start;
         shelfMotion = android.animation.ValueAnimator.ofFloat(start, leaving ? 0f : 1f);
         final float initialOpacity = headerOpacity;
+        final float initialTimed = timedOpacity;
         shelfMotion.setDuration(Math.max(1, Math.round(480 * (leaving ? start : 1f - start))));
         shelfMotion.setInterpolator(NAV);
         shelfMotion.addUpdateListener(v -> {
             shelfVisibility = (float) v.getAnimatedValue();
             // Reveal a previously hidden header early enough to see it shrink.
             headerOpacity = Math.min(1f, initialOpacity + v.getAnimatedFraction() * 2.5f);
+            timedOpacity = Math.min(1f, initialTimed + v.getAnimatedFraction() * 2.5f);
             if (leaving && v.getAnimatedFraction() >= 1f && leavingShelf) {
                 leavingShelf = false;
                 showSkyInfo();
@@ -536,11 +559,11 @@ final class Board extends FrameLayout {
     private void resetPageMotion() {
         if (shelfMotion != null) shelfMotion.cancel();
         shelfVisibility = 1f;
-        headerOpacity = 1f;
+        headerOpacity = timedOpacity = 1f;
         bars.hide();
         if (gridMotion != null) gridMotion.cancel();
         finishGridMotion();
-        removeCallbacks(hideInfo);
+        cancelInfoTimeout();
         animate().cancel();
         leavingShelf = false;
         setAlpha(1f);
@@ -548,36 +571,43 @@ final class Board extends FrameLayout {
         setTranslationY(0);
     }
 
-    void showSkyInfo() {
-        if (sourcePanel.active() || leavingShelf || h.mode != SKY || !h.ready || h.fadingOut) return;
+    private void cancelInfoTimeout() {
         removeCallbacks(hideInfo);
-        animate().cancel();
-        invalidate();
-        if (getAlpha() >= 1f) {
-            postDelayed(hideInfo, SKY_INFO_MS);
-        } else {
-            animate().alpha(1f).setDuration(400).setInterpolator(NAV)
-                .withEndAction(() -> postDelayed(hideInfo, SKY_INFO_MS)).start();
+        if (infoFade != null) {
+            infoFade.cancel();
+            infoFade = null;
         }
     }
 
+    void showSkyInfo() {
+        if (sourcePanel.active() || leavingShelf || h.mode != SKY || !h.ready || h.fadingOut) return;
+        cancelInfoTimeout();
+        animate().cancel();
+        invalidate();
+        boolean revealing = timedOpacity < 1f || getAlpha() < 1f;
+        if (timedOpacity < 1f) fadeTimedInfo(true);
+        if (getAlpha() < 1f) animate().alpha(1f).setDuration(400).setInterpolator(NAV).start();
+        postDelayed(hideInfo, SKY_INFO_MS + (revealing ? 400 : 0));
+    }
+
     void hideSkyInfo() {
-        removeCallbacks(hideInfo);
+        cancelInfoTimeout();
         if (h.mode == SKY && !leavingShelf)
             animate().alpha(0f).setDuration(600).setInterpolator(REVEAL)
-                .withEndAction(() -> sourceHint = false).start();
+                .withEndAction(() -> skyHints = 0f).start();
     }
 
     void transition(int from, int to) {
         float previousShelf = from == SKY && !leavingShelf ? 0f : shelfVisibility;
         float previousAlpha = getAlpha() * headerOpacity;
         float oldGrid = gridMoving ? gridProgress : from == GRID ? 1f : 0f;
-        boolean oldHint = sourceHint;
+        float oldHint = skyHints, oldTimed = timedOpacity;
         boolean panelChange = (from == SKY && to == SOURCES) || (from == SOURCES && to == SKY);
         if (!panelChange) sourcePanel.reset();
         resetPageMotion();
+        if (from == SKY && (to == SHELF || to == SOURCES)) timedOpacity = oldTimed;
         leavingShelf = from == SHELF && to == SKY;
-        sourceHint = to == SKY;
+        skyHints = to == SKY ? 1f : 0f;
         if (panelChange) {
             sourcePanel.transition(to == SOURCES, previousAlpha, oldHint);
         } else if ((from == GRID && to == APPS_PAGE) || (from == APPS_PAGE && to == GRID)) {
@@ -621,7 +651,8 @@ final class Board extends FrameLayout {
     void animateRail() {
         if (slide != null)
             slide.cancel();
-        slide = android.animation.ValueAnimator.ofFloat(scroll, h.first).setDuration(240);
+        long duration = Math.abs(scroll - h.first) > 1f ? 370 : 240;
+        slide = android.animation.ValueAnimator.ofFloat(scroll, h.first).setDuration(duration);
         slide.setInterpolator(NAV);
         slide.addUpdateListener(v -> {
             scroll = (float) v.getAnimatedValue();
@@ -641,11 +672,16 @@ final class Board extends FrameLayout {
         rise.start();
     }
     void skyHeader(Canvas c, float visibility, float scale) {
-        fade(c, 0, 0, 1920, 265, Math.round(153 * visibility) << 24, 0);
-        headerText(c, scale, Color.argb(Math.round(255 * visibility), 255, 255, 255));
+        float title = visibility * (h.pinnedSky.contains(SkyElement.TITLE) ? 1f : timedOpacity);
+        float clock = visibility * (h.pinnedSky.contains(SkyElement.CLOCK) ? 1f : timedOpacity);
+        float shade = Math.max(title, clock);
+        if (shade <= 0f) return;
+        fade(c, 0, 0, 1920, 265, Math.round(153 * shade) << 24, 0);
+        headerText(c, scale, Color.argb(Math.round(255 * title), 255, 255, 255),
+            Color.argb(Math.round(255 * clock), 255, 255, 255));
     }
 
-    private void headerText(Canvas c, float scale, int color) {
+    private void headerText(Canvas c, float scale, int color, int clockColor) {
         if (h.ready && h.film != null) {
             c.save();
             c.scale(scale, scale, 100, 81);
@@ -654,7 +690,7 @@ final class Board extends FrameLayout {
         }
         c.save();
         c.scale(scale, scale, 1820, 81);
-        paint(color);
+        paint(clockColor);
         p.setTextSize(36);
         p.setFakeBoldText(true);
         p.setTextAlign(Paint.Align.RIGHT);
@@ -695,7 +731,9 @@ final class Board extends FrameLayout {
                 border(c, 154, y, 1612, 218);
         } else {
             int layer = c.saveLayer(0, y - 18, 1920, y + 240, null);
-            for (int i = Math.max(0, h.first - 1); i < Math.min(h.first + 5, h.items.size()); i++) {
+            // The return key can scroll several screens. Draw the current viewport throughout.
+            int visibleStart = Math.round(scroll);
+            for (int i = Math.max(0, visibleStart - 1); i < Math.min(visibleStart + 5, h.items.size()); i++) {
                 int x = 154 + Math.round((i - scroll) * 410);
                 float amount = i == h.focus ? focusAmount : i == previousFocus ? 1f - focusAmount : 0f;
                 float scale = 1f + .03f * amount * (1f - lift);
