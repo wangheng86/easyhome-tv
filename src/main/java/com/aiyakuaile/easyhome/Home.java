@@ -38,6 +38,7 @@ public final class Home extends Activity {
     FrameLayout root;
     SurfaceView screen;
     View skyShade;
+    private static final long TV_EXIT_MS = 680;
     static final PathInterpolator REVEAL = new PathInterpolator(.42f, 0f, .58f, 1f);
     static final PathInterpolator NAV = new PathInterpolator(.22f, .61f, .36f, 1f);
     boolean fadingOut;
@@ -52,15 +53,16 @@ public final class Home extends Activity {
     JSONArray guide = new JSONArray();
     String problem = "";
     boolean visible, pressed, removed, ready;
-    int mode, focus, first, app, scene, guideTop, grid, stamp;
+    Favorites favorites;
+    int mode, focus, first, scene, guideTop, grid, stamp;
     final EnumSet<Source> sources = EnumSet.noneOf(Source.class);
     List<Scenery> filmOrder = Collections.emptyList();
     Scenery film;
     int sourceRow, failures;
     long filmStarted, resumedAt;
-    boolean changingLivePage;
+    boolean changingLivePage, returningFromTv;
     final Runnable stalled = () -> {
-        if (visible && mode != LIVE && film != null && !liveSource) skipFailed();
+        if (visible && !changingLivePage && mode != LIVE && film != null && !liveSource) skipFailed();
     };
     final Runnable retry = () -> {
         if (visible && mode != LIVE && film == Scenery.OFFLINE) stepFilm(1);
@@ -94,6 +96,7 @@ public final class Home extends Activity {
         if (mode != GRID) {
             packages.clear();
             labels.clear();
+            banners.keySet().retainAll(Arrays.asList(APPS));
             logos.keySet().retainAll(banners.keySet());
         }
     }
@@ -128,6 +131,7 @@ public final class Home extends Activity {
         skyShade = new View(this);
         skyShade.setBackgroundColor(Color.BLACK);
         root.addView(skyShade);
+        favorites = new Favorites(this);
         board = new Board(this);
         root.addView(board);
         setContentView(root);
@@ -150,13 +154,16 @@ public final class Home extends Activity {
             original.setBounds(old);
         }
     }
+    void loadFavorite(String pkg) {
+        if (!banners.containsKey(pkg)) catalog.execute(() -> loadBrand(pkg));
+    }
     void loadBrand(String pkg) {
         try {
             PackageManager pm = getPackageManager();
             ApplicationInfo a = pm.getApplicationInfo(pkg, 0);
             Drawable icon = fit(a.loadIcon(pm), 96, 96), banner = fit(a.loadBanner(pm), 384, 218);
             handler.post(() -> {
-                if (isDestroyed()) return;
+                if (isDestroyed() || !visible) return;
                 logos.put(pkg, icon);
                 banners.put(pkg, banner == null ? icon : banner);
                 board.invalidate();
@@ -175,7 +182,12 @@ public final class Home extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        finishLiveChange();
+        favorites.cancel(false);
+        if (changingLivePage) {
+            changingLivePage = false;
+            board.resetMotion();
+            if (visible) playFilm();
+        }
         if (!visible) {
             mode = SHELF;
             focus = first = 0;
@@ -190,11 +202,14 @@ public final class Home extends Activity {
         resumedAt = SystemClock.elapsedRealtime();
         resetShade();
         visible = true;
-        if (banners.isEmpty()) {
-            catalog.execute(() -> {
-                for (String pkg : APPS) loadBrand(pkg);
-            });
+        if (returningFromTv) {
+            returningFromTv = false;
+            board.setTranslationX(board.getWidth() * .09f);
+            board.animate().alpha(1f).translationX(0).setDuration(320).setInterpolator(NAV).start();
         }
+        Set<String> brands = new LinkedHashSet<>(Arrays.asList(APPS));
+        brands.addAll(favorites.pins);
+        for (String id : brands) loadFavorite(id);
         ready = false;
         registerReceiver(changes, new IntentFilter(UPDATE));
         try {
@@ -227,6 +242,7 @@ public final class Home extends Activity {
             });
         });
         if (mode == GRID && packages.isEmpty()) gridApps();
+        if (mode == APPS_PAGE) scanApps();
         if (mode == LIVE)
             requestLive(true);
         else
@@ -237,9 +253,11 @@ public final class Home extends Activity {
     }
     @Override
     protected void onPause() {
+        favorites.cancel(false);
         visible = false;
         changingLivePage = false;
         board.resetMotion();
+        if (returningFromTv) board.setAlpha(0f);
         stamp++;
         pressed = false;
         handler.removeCallbacks(tick);
@@ -338,8 +356,12 @@ public final class Home extends Activity {
                     + " loadMs=" + (now - filmStarted) + " sinceResumeMs=" + (now - resumedAt));
             }
             @Override
+            public void onIsPlayingChanged(boolean isPlaying) {
+                if (owner == player && liveSource && mode == LIVE) board.invalidate();
+            }
+            @Override
             public void onPlaybackStateChanged(int state) {
-                if (owner != player || liveSource || mode == LIVE || !visible || fadingOut) return;
+                if (owner != player || liveSource || mode == LIVE || !visible || fadingOut || changingLivePage) return;
                 handler.removeCallbacks(stalled);
                 if (state == Player.STATE_BUFFERING)
                     handler.postDelayed(stalled, 9000);
@@ -518,26 +540,37 @@ public final class Home extends Activity {
     }
     void page(int next) {
         if (next == mode) return;
-        if (next == LIVE || mode == LIVE) {
-            if (changingLivePage) return;
-            // Hide the old surface before resizing it or changing its media item.
-            changingLivePage = true;
-            cancelFilmTimers();
-            fadingOut = false;
-            skyShade.animate().cancel();
-            skyShade.animate().alpha(1f).setDuration(200).setInterpolator(REVEAL).start();
-            board.animate().cancel();
-            board.animate().alpha(0f).translationX(board.getWidth() * (next == LIVE ? .05f : -.05f))
-                .setDuration(200).setInterpolator(REVEAL).withEndAction(this::finishLiveChange).start();
-            return;
-        }
         enterPage(next);
     }
 
-    void finishLiveChange() {
-        if (!changingLivePage) return;
-        changingLivePage = false;
-        enterPage(mode == LIVE ? SHELF : LIVE);
+    // Keep the paused SurfaceView stationary and fade it under the fixed scrim.
+    void slideToTv() {
+        Intent target = packageIntent(TV);
+        if (target == null) {
+            toast("未找到 EasyTV");
+            return;
+        }
+        changingLivePage = true;
+        if (player != null) player.pause();
+        cancelFilmTimers();
+        fadingOut = false;
+        skyShade.animate().cancel();
+        skyShade.animate().alpha(1f).setDuration(TV_EXIT_MS).setInterpolator(REVEAL).start();
+        board.slideContentToTv(TV_EXIT_MS, () -> {
+            if (!visible || !changingLivePage) return;
+            changingLivePage = false;
+            returningFromTv = true;
+            release();
+            try {
+                startActivity(target.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    ActivityOptions.makeCustomAnimation(this, R.anim.live_enter, 0).toBundle());
+            } catch (RuntimeException error) {
+                returningFromTv = false;
+                board.resetMotion();
+                playFilm();
+                toast("无法打开 EasyTV");
+            }
+        });
     }
 
     void enterPage(int next) {
@@ -546,7 +579,7 @@ public final class Home extends Activity {
         board.transition(from, next);
         if ((from == SHELF && next == APPS_PAGE) || (from == APPS_PAGE && next == SHELF))
             board.animateTray();
-        if (next == APPS_PAGE && app == 3) scanApps();
+        if (next == APPS_PAGE) scanApps();
         if (next == LIVE)
             requestLive(true);
         if (from == LIVE) {
@@ -571,11 +604,13 @@ public final class Home extends Activity {
             PackageManager pm = getPackageManager();
             List<String> ids = new ArrayList<>(), names = new ArrayList<>();
             Map<String, Drawable> icons = new HashMap<>();
+            ComponentName settings = new Intent(Settings.ACTION_SETTINGS).resolveActivity(pm);
             for (String cat : new String[] {Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
                 for (ResolveInfo info :
                     pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(cat), 0)) {
                     String pkg = info.activityInfo.packageName;
-                    if (pkg.equals(getPackageName()) || ids.contains(pkg)) continue;
+                    if (pkg.equals(getPackageName()) || ids.contains(pkg)
+                        || (settings != null && settings.getPackageName().equals(pkg))) continue;
                     ids.add(pkg);
                     names.add(info.loadLabel(pm).toString());
                     icons.put(pkg, fit(info.activityInfo.applicationInfo.loadIcon(pm), 96, 96));
@@ -590,8 +625,11 @@ public final class Home extends Activity {
                 packages.addAll(ids);
                 labels.addAll(names);
                 logos.putAll(icons);
+                if (!ids.isEmpty() && favorites.editing == null) favorites.filterInstalled(ids);
                 grid = Math.min(grid, Math.max(0, packages.size() - 1));
-                if (mode == GRID) board.invalidate();
+                for (int i = 0; i < ids.size(); i++)
+                    if (!Arrays.asList(APPS).contains(ids.get(i))) favorites.labels.put(ids.get(i), names.get(i));
+                board.refreshCatalog();
             });
         });
     }
@@ -614,12 +652,20 @@ public final class Home extends Activity {
         }
     }
     void openPackage(String pkg) {
+        launch(packageIntent(pkg));
+    }
+
+    Intent packageIntent(String pkg) {
         Intent i = getPackageManager().getLeanbackLaunchIntentForPackage(pkg);
         if (i == null)
             i = getPackageManager().getLaunchIntentForPackage(pkg);
-        launch(i);
+        return i;
     }
     void confirm() {
+        if (favorites.editing != null) {
+            favorites.confirm();
+            return;
+        }
         if (mode == SOURCES) {
             toggleSource();
             return;
@@ -639,12 +685,11 @@ public final class Home extends Activity {
             return;
         }
         if (mode == APPS_PAGE) {
-            if (app == 3)
-                gridApps();
-            else if (app == 4)
+            String pkg = favorites.selected();
+            if (pkg == null)
                 launch(new Intent(Settings.ACTION_SETTINGS));
             else
-                openPackage(APPS[app]);
+                openPackage(pkg);
         } else if (!items.isEmpty()) {
             try {
                 Item card = items.get(focus);
@@ -684,6 +729,11 @@ public final class Home extends Activity {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
     }
     final Runnable remove = () -> {
+        if (pressed && (mode == GRID || mode == APPS_PAGE)) {
+            removed = true;
+            favorites.open();
+            return;
+        }
         if (!pressed || mode != SHELF || items.isEmpty())
             return;
         removed = true;
@@ -697,14 +747,15 @@ public final class Home extends Activity {
     public boolean dispatchKeyEvent(KeyEvent e) {
         int k = e.getKeyCode();
         if (e.getAction()==KeyEvent.ACTION_DOWN) movedSinceResume=true;
-        // A second key acts on the destination even during the outgoing animation.
-        if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) finishLiveChange();
+        if (changingLivePage && (k == KeyEvent.KEYCODE_BACK ||
+                (k >= KeyEvent.KEYCODE_DPAD_UP && k <= KeyEvent.KEYCODE_DPAD_CENTER)))
+            return true;
         if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER
             || k == KeyEvent.KEYCODE_NUMPAD_ENTER) {
             if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
                 pressed = true;
                 removed = false;
-                if (mode == SHELF)
+                if (mode == SHELF || ((mode == GRID || mode == APPS_PAGE) && favorites.editing == null))
                     handler.postDelayed(remove, 750);
             } else if (e.getAction() == KeyEvent.ACTION_UP && pressed) {
                 pressed = false;
@@ -712,6 +763,10 @@ public final class Home extends Activity {
                 if (!removed && !e.isCanceled())
                     confirm();
             }
+            return true;
+        }
+        if (k == KeyEvent.KEYCODE_BACK && favorites.editing != null) {
+            if (e.getAction() == KeyEvent.ACTION_UP) favorites.cancel(true);
             return true;
         }
         if (k == KeyEvent.KEYCODE_BACK && mode == SHELF) {
@@ -733,6 +788,12 @@ public final class Home extends Activity {
         boolean left = k == KeyEvent.KEYCODE_DPAD_LEFT, right = k == KeyEvent.KEYCODE_DPAD_RIGHT,
                 up = k == KeyEvent.KEYCODE_DPAD_UP, down = k == KeyEvent.KEYCODE_DPAD_DOWN;
         int d = (right || down) ? 1 : -1;
+        if (favorites.editing != null) {
+            favorites.step(d, left || right);
+            return true;
+        }
+        if ((up || down) && e.getRepeatCount() > 0 && (mode == APPS_PAGE || (mode == GRID && up && grid < 5)))
+            return true;
         switch (mode) {
             case SOURCES:
                 if (up || down)
@@ -755,9 +816,11 @@ public final class Home extends Activity {
                 else if (down)
                     page(APPS_PAGE);
                 else if (left && focus == 0 && e.getRepeatCount() == 0)
-                    page(LIVE);
+                    slideToTv();
                 else {
+                    int oldFocus = focus;
                     focus = Math.max(0, Math.min(items.size() - 1, focus + d));
+                    if (oldFocus != focus) board.animateFocus(oldFocus);
                     int old = first;
                     first = Math.max(focus - 3, Math.min(first, focus));
                     if (first != old)
@@ -767,15 +830,20 @@ public final class Home extends Activity {
             case APPS_PAGE:
                 if (up)
                     page(SHELF);
-                if (left || right)
-                    app = Math.max(0, Math.min(4, app + d));
-                if (mode == APPS_PAGE && app == 3) scanApps();
+                else if (down) gridApps();
+                else favorites.focus(favorites.cursor + d);
                 break;
             case GRID:
+                if (up && grid < 5) {
+                    page(APPS_PAGE);
+                    break;
+                }
+                int oldGrid = grid;
                 grid = Math.max(0, Math.min(packages.size() - 1, grid + d * (up || down ? 5 : 1)));
+                if (grid != oldGrid) board.animateGridFocus(oldGrid);
                 break;
         }
-        board.invalidate();
+        board.refreshCatalog();
         return true;
     }
 }

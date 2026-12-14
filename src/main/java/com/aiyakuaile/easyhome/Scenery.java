@@ -4,15 +4,16 @@ import java.util.*;
 
 final class Scenery {
     enum Source {
-        AIR("Apple · 风光航拍", true),
-        CITY("Apple · 城市航拍", true),
-        SEA("Apple · 水下", true),
-        EARTH("Apple · 地球", false),
-        SPACE("NASA · 太空", false);
+        AIR("Apple", "风光航拍", true),
+        CITY("Apple", "城市航拍", true),
+        SEA("Apple", "水下", true),
+        EARTH("Apple", "地球", false),
+        SPACE("NASA", "太空", false);
 
-        final String title;
+        final String provider, title;
         final boolean enabled;
-        Source(String title, boolean enabled) {
+        Source(String provider, String title, boolean enabled) {
+            this.provider = provider;
             this.title = title;
             this.enabled = enabled;
         }
