@@ -1,0 +1,42 @@
+plugins { id 'com.android.application' version '8.10.0' }
+
+android {
+    namespace 'com.aiyakuaile.easyhome'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.aiyakuaile.easyhome'
+        minSdk 28
+        targetSdk 33
+        versionCode 1
+        versionName '0.1'
+    }
+    buildTypes {
+        lean {
+            initWith release
+            matchingFallbacks = ['release']
+            // Same identity as the independent TV trial. Not a distribution key.
+            signingConfig signingConfigs.debug
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+        }
+        launcher {
+            initWith lean
+            matchingFallbacks = ['release']
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation "androidx.exifinterface:exifinterface:1.4.2"
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:2.2.20"
+    implementation "androidx.annotation:annotation:1.9.1"
+    implementation "androidx.core:core:1.15.0"
+    implementation "androidx.lifecycle:lifecycle-runtime:2.8.7"
+    implementation 'androidx.media3:media3-exoplayer:1.9.2'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.9.2'
+}
