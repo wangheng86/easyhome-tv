@@ -171,6 +171,7 @@ public final class Home extends Activity {
         } catch (SecurityException ignored) {
         }
         handler.postDelayed(tick, 15000);
+        board.trimDiskCache();
         refresh(Timeline.resume(this));
         worker.execute(() -> {
             Timeline.sync(getApplicationContext());

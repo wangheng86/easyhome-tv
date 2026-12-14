@@ -60,3 +60,19 @@
 - 回到前台时一次 IPC 清除腾讯待匹配状态并获取时间线快照，后台同步 Watch Next。品牌图标异步读取，聚焦全部应用时提前查询列表。直播和航拍在前台共用一个播放器，暂停或启动其他应用时释放。
 - 验收需合计两进程 PSS，记录切出后界面 PID、视频解码器、历史服务及三条广播的状态。用 am start -W 调起轻桌面记录 TotalTime，另从系统 START 到播放器首帧计算背景等待。界面渲染用 dumpsys gfxinfo com.aiyakuaile.easyhome:ui 按动作分段重置，视频从 SurfaceFlinger 单独采样。
 - 当前 X9500G 的 Watch Next 可补查腾讯卡片。酷喵的历史列表请求在普通应用实测中未收到对应回复，B 站没有发现可用的主动补查入口。成品不自动发起额外的第三方历史同步。
+
+## 电视存储
+
+三段航拍在 APK 内，播放和随机切换不额外保存视频。直播预览使用内存缓冲。以下限制只针对应用私有目录 `cache/covers`，不包括安装包、Android 系统缓存、观看记录或绑定信息。
+
+- 启动或回到前台时在工作线程清理过期封面和遗留临时文件，写入时按文件修改时间优先保留较新的封面。
+- 缩略图最多 10 张，总文件长度不超过 2 MiB，单张不超过 256 KiB，有效期 24 小时。写入前为临时文件预留额度。
+- 清理时若可用空间低于 512 MiB，移除本应用的封面缓存。写入会侵占预留空间时也停止写入。空间恢复后可按需重新缓存。
+
+在仓库根目录用 JDK 验证缓存边界。
+
+```sh
+mkdir -p build/cover-test
+javac -d build/cover-test src/main/java/com/aiyakuaile/easyhome/CoverCache.java tools/CoverCacheTest.java
+java -cp build/cover-test com.aiyakuaile.easyhome.CoverCacheTest
+```

@@ -64,21 +64,8 @@ final class Board extends View {
         }
     }
 
-    // Keep at most one thumbnail per timeline slot. Data survives UI retirement,
-    // but no bitmap or GPU context needs to live in the history process.
-    private static synchronized void cache(File dir, File file, Bitmap bitmap) {
-        if (!dir.isDirectory() && !dir.mkdirs()) return;
-        File tmp = new File(dir, "pending");
-        try (FileOutputStream stream = new FileOutputStream(tmp)) {
-            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 85, stream)) return;
-        } catch (IOException ignored) {
-            return;
-        }
-        if (!tmp.renameTo(file)) return;
-        File[] files = dir.listFiles();
-        if (files == null || files.length <= 10) return;
-        Arrays.sort(files, Comparator.comparingLong(File::lastModified));
-        for (int i = 0; i < files.length - 10; i++) files[i].delete();
+    void trimDiskCache() {
+        images.execute(() -> CoverCache.clean(new File(h.getCacheDir(), "covers")));
     }
 
     // Keep each cover at its actual on-screen size. Use the same center crop
@@ -113,13 +100,15 @@ final class Board extends View {
                 return null;
             File dir = new File(h.getCacheDir(), "covers");
             File file = new File(dir, UUID.nameUUIDFromBytes(raw.getBytes("UTF-8")).toString());
-            if (file.exists() && System.currentTimeMillis() - file.lastModified() < 86400000L) {
+            if (file.isFile() && file.length() <= CoverCache.MAX_FILE
+                    && System.currentTimeMillis() - file.lastModified() < CoverCache.TTL) {
                 BitmapFactory.Options cached = new BitmapFactory.Options();
                 cached.inPreferredConfig = Bitmap.Config.RGB_565;
                 Bitmap saved = thumbnail(BitmapFactory.decodeFile(file.getPath(), cached));
                 if (saved != null) return saved;
             }
             conn = (HttpURLConnection) url.openConnection();
+            conn.setUseCaches(false);
             conn.setConnectTimeout(4000);
             conn.setReadTimeout(5000);
             conn.setInstanceFollowRedirects(false);
@@ -145,7 +134,11 @@ final class Board extends View {
             opt.inSampleSize = 1;
             while (Math.max(opt.outWidth, opt.outHeight) / opt.inSampleSize > 800) opt.inSampleSize *= 2;
             Bitmap decoded = thumbnail(BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opt));
-            if (decoded != null) cache(dir, file, decoded);
+            if (decoded != null && h.getCacheDir().getUsableSpace() >= CoverCache.RESERVE) {
+                ByteArrayOutputStream jpg = new ByteArrayOutputStream();
+                if (decoded.compress(Bitmap.CompressFormat.JPEG, 85, jpg))
+                    CoverCache.put(file, jpg.toByteArray());
+            }
             return decoded;
         } catch (Exception ignored) {
             return null;
