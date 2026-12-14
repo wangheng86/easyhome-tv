@@ -7,7 +7,9 @@ public final class SceneryTest {
     public static void main(String[] args) {
         EnumSet<Source> all = EnumSet.allOf(Source.class);
         List<Scenery> films = Scenery.shuffle(all, null);
+        if (films.size() != 156) throw new AssertionError("Unexpected catalog size");
         Set<String> urls = new HashSet<>();
+        if (Scenery.shuffle(EnumSet.of(Source.MAC), null).size() != 42) throw new AssertionError();
         for (Scenery film : films) {
             if (!film.url.startsWith("https://") || !urls.add(film.url)) throw new AssertionError();
         }

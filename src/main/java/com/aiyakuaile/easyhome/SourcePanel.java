@@ -38,8 +38,8 @@ final class SourcePanel {
             "M1 10Q5 14 10 10T19 10T28 10T37 10 M1 19Q5 23 10 19T19 19T28 19T37 19 M1 28Q5 32 10 28T19 28T28 28T37 28"));
         symbols.put(Source.EARTH, PathParser.createPathFromPathData(
             "M19 3a16 16 0 1 1 0 32a16 16 0 1 1 0 -32 M19 3C8 10 8 28 19 35C30 28 30 10 19 3 M4 14H34 M4 24H34"));
-        symbols.put(Source.SPACE, PathParser.createPathFromPathData(
-            "M19 6a13 13 0 1 1 0 26a13 13 0 1 1 0 -26 M6 20C-10 39 40 17 37 10Q36 8 30 10"));
+        symbols.put(Source.MAC, PathParser.createPathFromPathData(
+            "M5 5H33Q36 5 36 8V26Q36 29 33 29H5Q2 29 2 26V8Q2 5 5 5Z M19 29V34 M12 34H26 M3 24L13 14L21 22L27 17L35 25"));
     }
 
     boolean active() {

@@ -20,6 +20,8 @@ import androidx.media3.common.*;
 import androidx.media3.datasource.*;
 import androidx.media3.exoplayer.*;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+import androidx.media3.extractor.Extractor;
 import java.util.*;
 import java.util.concurrent.*;
 import org.json.*;
@@ -60,6 +62,29 @@ public final class Home extends Activity {
     Scenery film;
     int sourceRow, failures;
     long filmStarted, resumedAt;
+    boolean macHalfRate, macUnavailable;
+    int lastRendered, lastDropped;
+    final Runnable monitorMac = new Runnable() {
+        @Override public void run() {
+            if (!visible || !ready || liveSource || fadingOut || changingLivePage || player == null
+                    || film == null || film.source != Source.MAC) return;
+            DecoderCounters counters = player.getVideoDecoderCounters();
+            if (counters != null) {
+                counters.ensureUpdated();
+                int rendered = counters.renderedOutputBufferCount, dropped = counters.droppedBufferCount;
+                if (SystemClock.elapsedRealtime() - filmStarted < 40000)
+                    Log.d(TAG, "macOS rendered=" + rendered + " dropped=" + dropped
+                        + " skipped=" + counters.skippedOutputBufferCount + " pos=" + player.getCurrentPosition());
+                if (TemporalLayers.overloaded(rendered - lastRendered, dropped - lastDropped)) {
+                    reduceMacRate();
+                    return;
+                }
+                lastRendered = rendered;
+                lastDropped = dropped;
+            }
+            handler.postDelayed(this, 4000);
+        }
+    };
     boolean changingLivePage, returningFromTv;
     final Runnable stalled = () -> {
         if (visible && !changingLivePage && mode != LIVE && film != null && !liveSource) skipFailed();
@@ -120,6 +145,10 @@ public final class Home extends Activity {
         // City clips used to share the aerial switch. Inherit it until explicitly changed.
         if (!prefs.contains(Source.CITY.name()) && prefs.contains(Source.AIR.name()))
             prefs.edit().putBoolean(Source.CITY.name(), prefs.getBoolean(Source.AIR.name(), true)).apply();
+        // Preserve an explicitly disabled background on upgrade.
+        if (!prefs.contains(Source.MAC.name()) && !prefs.getBoolean(Source.AIR.name(), true)
+                && !prefs.getBoolean(Source.CITY.name(), true) && !prefs.getBoolean(Source.SEA.name(), true))
+            prefs.edit().putBoolean(Source.MAC.name(), false).apply();
         for (Source source : Source.values())
             if (prefs.getBoolean(source.name(), source.enabled)) sources.add(source);
         root = new FrameLayout(this);
@@ -293,6 +322,7 @@ public final class Home extends Activity {
     void cancelFilmTimers() {
         handler.removeCallbacks(stalled);
         handler.removeCallbacks(retry);
+        handler.removeCallbacks(monitorMac);
     }
     void resetShade() {
         fadingOut = false;
@@ -342,6 +372,10 @@ public final class Home extends Activity {
                 if (ready) return;
                 long now = SystemClock.elapsedRealtime();
                 ready = true;
+                if (!liveSource && film.source == Source.MAC) {
+                    lastRendered = lastDropped = 0;
+                    handler.postDelayed(monitorMac, 4000);
+                }
                 if (!changingLivePage) {
                     skyShade.animate().cancel();
                     skyShade.animate().alpha(0f).setDuration(liveSource ? 800 : 1600)
@@ -375,7 +409,12 @@ public final class Home extends Activity {
                 if (!liveSource) {
                     handler.removeCallbacks(stalled);
                     handler.post(() -> {
-                        if (player == owner && owner.getPlayerError() != null) stalled.run();
+                        if (player != owner || owner.getPlayerError() == null || !visible || liveSource
+                                || changingLivePage || fadingOut) return;
+                        if (film.source == Source.MAC && (error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
+                                || error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED))
+                            reduceMacRate();
+                        else stalled.run();
                     });
                     return;
                 }
@@ -386,10 +425,28 @@ public final class Home extends Activity {
         });
     }
 
+    void reduceMacRate() {
+        if (!macHalfRate) {
+            macHalfRate = true;
+            long position = player.getCurrentPosition();
+            Log.i(TAG, "macOS switching to 30 fps");
+            release();
+            loadFilm(film, position);
+        } else {
+            macUnavailable = true;
+            Log.w(TAG, "macOS decoding unavailable, using other enabled sources");
+            release();
+            playFilm();
+        }
+    }
+
     void playFilm() {
-        filmOrder = Scenery.shuffle(sources, film);
+        EnumSet<Source> available = sources.clone();
+        if (macUnavailable) available.remove(Source.MAC);
+        filmOrder = Scenery.shuffle(available, film);
         failures = scene = 0;
-        startFilm(filmOrder.isEmpty() ? null : filmOrder.get(scene));
+        if (filmOrder.isEmpty() && sources.contains(Source.MAC)) startFilm(Scenery.OFFLINE);
+        else startFilm(filmOrder.isEmpty() ? null : filmOrder.get(scene));
     }
 
     void stepFilm(int d) {
@@ -434,6 +491,11 @@ public final class Home extends Activity {
     }
 
     void loadFilm(Scenery next) {
+        loadFilm(next, 0);
+    }
+
+    @androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
+    void loadFilm(Scenery next, long position) {
         resetShade();
         if (next == null) {
             release();
@@ -447,7 +509,15 @@ public final class Home extends Activity {
         Log.i(TAG, "Sky start " + (film == Scenery.OFFLINE ? "offline" : film.source) + " " + film.label);
         prepare(false, "");
         player.setRepeatMode(next == Scenery.OFFLINE ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
-        player.setMediaItem(MediaItem.fromUri(next.url));
+        MediaItem item = MediaItem.fromUri(next.url);
+        if (next.source == Source.MAC) {
+            boolean half = macHalfRate;
+            ProgressiveMediaSource.Factory factory = new ProgressiveMediaSource.Factory(http,
+                () -> new Extractor[] { new MacExtractor(half) });
+            player.setMediaSource(factory.createMediaSource(item), position);
+        } else {
+            player.setMediaItem(item);
+        }
         player.prepare();
         player.play();
         board.invalidate();
@@ -456,6 +526,7 @@ public final class Home extends Activity {
     void toggleSource() {
         Source source = Source.values()[sourceRow];
         if (!sources.remove(source)) sources.add(source);
+        if (source == Source.MAC) macUnavailable = macHalfRate = false;
         getSharedPreferences("scenery", MODE_PRIVATE).edit()
             .putBoolean(source.name(), sources.contains(source)).apply();
         playFilm();
